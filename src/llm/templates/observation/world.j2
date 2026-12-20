@@ -1,0 +1,9 @@
+world: dimension={{ world.dimension }} biome={{ world.biome }} structure={{ world.structure or "none" }} day_time={{ world.dayTime }} raining={{ world.raining|bool }} thundering={{ world.thundering|bool }}
+{%- if structures|length > 0 %}
+structures: total={{ structures|length }}
+structure_id x y z distance
+{%- for entry in structures %}
+
+{{ entry.structureId }} {{ entry.x }} {{ entry.y }} {{ entry.z }} {{ entry.distance|number }}
+{%- endfor %}
+{%- endif %}

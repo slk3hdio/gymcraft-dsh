@@ -1,0 +1,214 @@
+[
+  {
+    "input": "/noop",
+    "timeout": 10.0,
+    "actions": [
+      "agA="
+    ]
+  },
+  {
+    "input": "/step_move 0.5 -1 120 true",
+    "timeout": 10.0,
+    "actions": [
+      "OhENAAAAPxUAAIC/HQAA8EIoAQ=="
+    ]
+  },
+  {
+    "input": "/look_at block 1 -4 5",
+    "timeout": 10.0,
+    "actions": [
+      "QhEaDwgBEPz//////////wEYBQ=="
+    ]
+  },
+  {
+    "input": "/move_to 1.5 64 -3",
+    "timeout": 10.0,
+    "actions": [
+      "KiQJAAAAAAAA+D8RAAAAAAAAUEAZAAAAAAAACMAhAAAAAAAA8D8="
+    ]
+  },
+  {
+    "input": "/swim_to 1 2 3 0.5",
+    "timeout": 10.0,
+    "actions": [
+      "MiQJAAAAAAAA8D8RAAAAAAAAAEAZAAAAAAAACEAhAAAAAAAA4D8="
+    ]
+  },
+  {
+    "input": "/set_attack_target entity 7",
+    "timeout": 10.0,
+    "actions": [
+      "SgIQBw=="
+    ]
+  },
+  {
+    "input": "/break_block 10 65 -19",
+    "timeout": 10.0,
+    "actions": [
+      "Ug8IChBBGO3//////////wE="
+    ]
+  },
+  {
+    "input": "/set_block -5 2 8 minecraft:barrel{CustomName:\"A B\"}",
+    "timeout": 10.0,
+    "actions": [
+      "WjMI+///////////ARACGAgiIm1pbmVjcmFmdDpiYXJyZWx7Q3VzdG9tTmFtZToiQSBCIn0="
+    ]
+  },
+  {
+    "input": "/attack_once 12",
+    "timeout": 10.0,
+    "actions": [
+      "YgIIDA=="
+    ]
+  },
+  {
+    "input": "/jump",
+    "timeout": 10.0,
+    "actions": [
+      "cgA="
+    ]
+  },
+  {
+    "input": "/open_menu self",
+    "timeout": 10.0,
+    "actions": [
+      "egIaAA=="
+    ]
+  },
+  {
+    "input": "/close_menu 18446744073709551615",
+    "timeout": 10.0,
+    "actions": [
+      "ggELCP///////////wE="
+    ]
+  },
+  {
+    "input": "/move_menu_item 5 3 2 1 4",
+    "timeout": 10.0,
+    "actions": [
+      "igEMCAUyCAgDEAIYASAE"
+    ]
+  },
+  {
+    "input": "/click_menu_button 6 1",
+    "timeout": 10.0,
+    "actions": [
+      "kgEECAYQAQ=="
+    ]
+  },
+  {
+    "input": "/pick_up_item 3",
+    "timeout": 10.0,
+    "actions": [
+      "mgECCAM="
+    ]
+  },
+  {
+    "input": "/drop_item 2",
+    "timeout": 10.0,
+    "actions": [
+      "ogECCAI="
+    ]
+  },
+  {
+    "input": "/use_item",
+    "timeout": 10.0,
+    "actions": [
+      "qgEA"
+    ]
+  },
+  {
+    "input": "/update_interesting_blocks remove gravel add dirt stone",
+    "timeout": 10.0,
+    "actions": [
+      "sgEVCgRkaXJ0CgVzdG9uZRIGZ3JhdmVs"
+    ]
+  },
+  {
+    "input": "/send_chat 猫  says \"hi\"",
+    "timeout": 10.0,
+    "actions": [
+      "ugEQCg7njKsgIHNheXMgImhpIg=="
+    ]
+  },
+  {
+    "input": "/respawn",
+    "timeout": 10.0,
+    "actions": [
+      "ygEA"
+    ]
+  },
+  {
+    "input": "/wait_player_message \"Alex_8\"",
+    "timeout": 10.0,
+    "actions": [
+      "wgEICgZBbGV4Xzg="
+    ]
+  },
+  {
+    "input": "/look_at entity 3",
+    "timeout": 10.0,
+    "actions": [
+      "QgQKAggD"
+    ]
+  },
+  {
+    "input": "/look_at slot 1",
+    "timeout": 10.0,
+    "actions": [
+      "QgQiAggB"
+    ]
+  },
+  {
+    "input": "/use_item entity 10",
+    "timeout": 10.0,
+    "actions": [
+      "qgEEGgIICg=="
+    ]
+  },
+  {
+    "input": "/use_item block 0 63 0",
+    "timeout": 10.0,
+    "actions": [
+      "qgEEEgIQPw=="
+    ]
+  },
+  {
+    "input": "/open_menu entity 101",
+    "timeout": 10.0,
+    "actions": [
+      "egQSAghl"
+    ]
+  },
+  {
+    "input": "/open_menu block 1 2 3",
+    "timeout": 10.0,
+    "actions": [
+      "eggKBggBEAIYAw=="
+    ]
+  },
+  {
+    "input": "/set_attack_target uuid 00000000-0000-0000-0000-000000000001",
+    "timeout": 10.0,
+    "actions": [
+      "SiYKJDAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMQ=="
+    ]
+  },
+  {
+    "input": "/set_attack_target clear",
+    "timeout": 10.0,
+    "actions": [
+      "SgA="
+    ]
+  },
+  {
+    "input": "/timeout 2.5\n/move_menu_item 7 1 2 3\n/jump\n/move_menu_item 7 2 3 2\n/jump",
+    "timeout": 2.5,
+    "actions": [
+      "igEWCAcyCAgBEAIYAyABMggIAhADGAIgAQ==",
+      "cgA=",
+      "cgA="
+    ]
+  }
+]

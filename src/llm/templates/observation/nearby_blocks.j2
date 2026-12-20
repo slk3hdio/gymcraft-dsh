@@ -1,0 +1,9 @@
+{%- if blocks|length > 0 %}
+nearby blocks: total={{ blocks|length }}
+block_id x y z distance
+{%- for block in blocks %}
+
+{{ block.blockId }} {{ block.x }} {{ block.y }} {{ block.z }} {{ block.distance|number }}
+{%- endfor %}
+
+{%- endif %}

@@ -1,0 +1,5 @@
+{{ header.lastActionDescription }}
+{%- for entry in header.lastActions %}
+
+{{ entry.componentId }}: [{{ entry.status|lower }}] {{ entry.description }}
+{%- endfor %}
