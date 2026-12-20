@@ -1,4 +1,4 @@
-import type { Context } from "@deepseek-ai/cordis"
+import type { Context, Volatile } from "@deepseek-ai/cordis"
 import type { Agent } from "@deepseek-ai/dsh-agent"
 import type {} from "@deepseek-ai/dsh-commands"
 import type { Session } from "@deepseek-ai/dsh-session"
@@ -6,11 +6,14 @@ import type {} from "@deepseek-ai/dsh-working-directory"
 import { recoverObservation } from "./observation.js"
 import { Game } from "./game.js"
 
+import type { Overrides } from "./options.js"
+export { Config } from "./settings.js"
+
 export const name = "gymcraft"
 export const inject = ["commands", "agents", "sessions", "tools"]
 
 /** 注册交互式命令和观测钩子，不改变模型配置、工具策略或未启动游戏的会话。 */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }): void {
   const games = new Map<Session, Game>()
   const starting = new Map<Session, AbortController>()
 
@@ -33,7 +36,7 @@ export function apply(ctx: Context): void {
     const abort = AbortSignal.any([signal, controller.signal])
     try {
       const root = ctx.get("workingDirectory")?.get(session) ?? session.header.cwd ?? process.cwd()
-      const game = await Game.start(agent, root, task, abort)
+      const game = await Game.start(agent, root, task, abort, settings.overrides.get())
       games.set(session, game)
       try {
         abort.throwIfAborted()
@@ -81,23 +84,23 @@ export function apply(ctx: Context): void {
       return undefined
     })
 
-  // 记录工具与首帧输入的真实提交位置，钩子本身不修改持久日志。
+  // 记录观测通知的真实提交位置，钩子本身不修改持久日志。
   ctx.on("session/event",
     /** 将当前事件交给同一 Session 的观测管理器。 */
     (session, event) => games.get(session)?.overlay.observe(event))
   ctx.on("agent/pre-step",
     /** 下游接纳后才附加状态，拒绝或取消不执行任何游戏动作。 */
-    async ({ agent, signal }, next) => {
+    async ({ agent, signal, turn, step }, next) => {
       const decision = await next()
       const game = games.get(agent.session)
-      if (!game?.state || signal.aborted || decision.kind === "reject") return decision
-      return { ...decision, messages: game.overlay.attach(decision.messages, game.state) }
+      if (!game || signal.aborted || decision.kind === "reject") return decision
+      return { ...decision, messages: game.overlay.attach(decision.messages, { turn, step }) }
     }, { prepend: true })
   ctx.on("agent/assistant-stream",
     /** 只有成功提交助手消息后才清除状态，失败重试复用同一输入。 */
     ({ agent, frame }) => {
       if (frame.type === "end" && frame.outcome.kind === "committed" && frame.outcome.eventType === "assistant/message") {
-        games.get(agent.session)?.committed()
+        games.get(agent.session)?.overlay.committed()
       }
     })
   ctx.on("agent/status",

@@ -1,0 +1,45 @@
+.gymcraft-config {
+  --gc-line: var(--dsw-alias-border-l2, #8885);
+  --gc-muted: var(--dsw-alias-label-secondary, #777);
+  --gc-accent: var(--dsw-alias-brand-primary, #2464d9);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-size: 14px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.gymcraft-config strong { font-size: 16px; }
+.gymcraft-config p { font-size: 13px; color: var(--gc-muted); margin: 4px 0 14px; }
+.gymcraft-config fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.gymcraft-config label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gymcraft-config .gc-grid, .gymcraft-config .gc-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 14px 18px;
+  margin-bottom: 16px;
+}
+.gymcraft-config .gc-checks { grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; }
+.gymcraft-config :is(input:not([type=checkbox]), textarea, select, button) {
+  font: inherit;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  border: 1px solid var(--gc-line);
+  color: inherit;
+  border-radius: 8px;
+  padding: 7px 10px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.gymcraft-config :is(input:not([type=checkbox]), textarea, select) { width: 100%; }
+.gymcraft-config textarea { resize: vertical; }
+.gymcraft-config :focus-visible { outline: 2px solid var(--gc-accent); outline-offset: 1px; }
+.gymcraft-config .gc-check { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
+.gymcraft-config input[type=checkbox] { accent-color: var(--gc-accent); width: 16px; height: 16px; margin: 0; }
+.gymcraft-config details { border-top: 1px solid var(--gc-line); }
+.gymcraft-config details:first-of-type { margin-top: 18px; }
+.gymcraft-config details[open] { padding-bottom: 10px; }
+.gymcraft-config summary { font-weight: 600; padding: 13px 0; cursor: pointer; }
+.gymcraft-config footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--gc-line); }
+.gymcraft-config footer span { flex: 1 1 100px; font-size: 13px; color: var(--gc-muted); }
+.gymcraft-config button { cursor: pointer; }
+.gymcraft-config button[type=submit] { background: var(--gc-accent); color: white; padding-inline: 18px; }
+.gymcraft-config button:disabled { opacity: .5; cursor: default; }
+.gymcraft-config button:enabled:hover { filter: brightness(.92); }
