@@ -29,9 +29,14 @@ export class Game {
     this.overlay = new ObservationOverlay(agent.session, renderer)
   }
 
-  /** 从会话工作目录下的 .gymcraft 读取配置并完成首次重置，失败时回收已打开的通道。 */
-  static async start(agent: Agent, directory: string, taskInput: string, signal: AbortSignal, overrides: Overrides): Promise<Game> {
-    const { config, llm } = resolveSettings(directory, overrides)
+  /** 使用面板选定的实体读取工作区配置并完成首次重置，失败时回收已打开的通道。 */
+  static async start(agent: Agent, directory: string, taskInput: string, entityUuid: string,
+    signal: AbortSignal, overrides: Overrides, expectedAddress?: string): Promise<Game> {
+    if (typeof entityUuid !== "string" || !entityUuid.trim()) throw Error("请在 GymCraft 工作区面板中选择环境实体")
+    const { config, llm } = resolveSettings(directory, overrides, entityUuid)
+    if (expectedAddress !== undefined && config.environment.address !== expectedAddress) {
+      throw Error("工作区服务地址已变化，请重新检测并选择环境")
+    }
     const task = taskInput || llm.task
     if (!task) throw Error("请提供任务，或在插件配置或 .gymcraft/llm.toml 中设置 task")
     const renderer = new ObservationRenderer(llm.render)
@@ -131,6 +136,11 @@ export class Game {
   /** 返回用户可见的连接状态。 */
   get status(): string {
     return "GymCraft " + this.env.entityUuid + " · " + this.steps + " 步 · " + (this.done ? "回合已结束" : "已连接")
+  }
+
+  /** 返回侧边栏所需的结构化状态，避免客户端解析展示文本。 */
+  get snapshot(): { entityUuid: string; steps: number; done: boolean } {
+    return { entityUuid: this.env.entityUuid, steps: this.steps, done: this.done }
   }
 
   /** 环境终止后撤下动作工具，保留最终观测供当前请求总结。 */

@@ -1,15 +1,15 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import Schema from "@deepseek-ai/schemastery"
+import { parse } from "smol-toml"
 import { loadEnvironmentConfig, type GymCraftConfig, type JsonObject } from "gymcraft"
 import { loadLLMConfig } from "./llm/index.js"
-import { feedbackLabels, validateOverrides, type Overrides } from "./options.js"
+import { createDefaultOverrides, feedbackLabels, validateOverrides, withDefaultOverrides, type Overrides } from "./options.js"
 
 /** 一个整体提交的配置分区，保存时保留运行中的插件实例。 */
 export const Config = Schema.object({
   overrides: Schema.object({
     address: Schema.string(),
-    entity_uuid: Schema.string(),
     seed: Schema.number().step(1).min(-2147483648).max(2147483647),
     disable_vanilla_ai: Schema.boolean(),
     max_actions_per_step: Schema.number().step(1).min(-2147483648).max(2147483647),
@@ -19,41 +19,50 @@ export const Config = Schema.object({
     max_timeout_seconds: Schema.number().min(Number.MIN_VALUE),
     max_invalid_retries: Schema.number().step(1).min(0),
     float_precision: Schema.number().step(1).min(0).max(100),
-    // 未选择自定义时避免数组的隐式空默认值覆盖项目文件。
     feedback_fields: Schema.union([Schema.array(Schema.union(Object.keys(feedbackLabels)))]),
-    components: Schema.dict(Schema.dict(Schema.union([Schema.number(), Schema.boolean()]))),
-  }).default({}).volatile(),
+    components: Schema.dict(Schema.dict(Schema.any())),
+  }).default(createDefaultOverrides()).volatile(),
 })
 
-/** 合并指定的组件参数，保留 TOML 已有命名空间及同一组件的其他配置。 */
+/** 判断项目是否显式设置地址，避免把 SDK 补出的默认地址当作项目覆盖。 */
+function hasProjectAddress(path: string): boolean {
+  const source = parse(readFileSync(path, "utf8"), { integersAsBigInt: true, unsafeKeyBehaviour: "throw" })
+  const environment = source.environment
+  return typeof environment === "object" && environment !== null && !Array.isArray(environment) &&
+    !(environment instanceof Date) && Object.hasOwn(environment, "address")
+}
+
+/** 合并 profile 组件参数，同名参数以项目 TOML 为准，并保留已有命名空间。 */
 function mergeComponents(options: JsonObject, components: Overrides["components"]): void {
   if (!components || !Object.keys(components).length) return
   const existing = (options.components ?? {}) as JsonObject
   for (const [id, values] of Object.entries(components)) {
     const key = Object.hasOwn(existing, "gymcraft:" + id) ? "gymcraft:" + id : id
-    existing[key] = { ...existing[key] as JsonObject, ...values }
+    existing[key] = { ...values, ...(existing[key] as JsonObject | undefined) } as JsonObject
   }
   options.components = existing
 }
 
-/** 每次显式启动按工作目录加载配置，不向项目文件写入 profile 的值。 */
-export function resolveSettings(directory: string, overrides: Overrides) {
-  validateOverrides(overrides)
+/** 每次启动按项目文件、profile、默认值的顺序解析字段，实体只由工作区面板传入。 */
+export function resolveSettings(directory: string, overrides: Overrides, entityUuid?: string) {
+  const profile = withDefaultOverrides(overrides)
+  validateOverrides(profile)
   const root = join(directory, ".gymcraft")
   const path = join(root, "environment.toml")
-  const entity = overrides.entity_uuid?.trim()
-  const config: GymCraftConfig = entity && !existsSync(path)
-    ? { environment: { address: "localhost:50051" }, reset: { options: {} } }
-    : loadEnvironmentConfig(path)
-  if (entity) config.environment.entityUuid = entity
-  if (overrides.address?.trim()) config.environment.address = overrides.address.trim()
-  if (!config.environment.entityUuid) throw Error("请在插件配置中填写实体 UUID，或在 .gymcraft/environment.toml 中设置 environment.entity_uuid")
-  if (overrides.seed !== undefined) config.reset.seed = overrides.seed
+  const fileExists = existsSync(path)
+  const config: GymCraftConfig = fileExists
+    ? loadEnvironmentConfig(path)
+    : { environment: { address: "localhost:50051" }, reset: { options: {} } }
+  if (entityUuid !== undefined) config.environment.entityUuid = entityUuid.trim()
+  if ((!fileExists || !hasProjectAddress(path)) && profile.address?.trim()) {
+    config.environment.address = profile.address.trim()
+  }
+  if (config.reset.seed === undefined && profile.seed !== undefined) config.reset.seed = profile.seed
   const options = config.reset.options
   for (const key of ["disable_vanilla_ai", "max_actions_per_step", "max_steps"] as const) {
-    if (overrides[key] !== undefined) options[key] = overrides[key]
+    if (!Object.hasOwn(options, key) && profile[key] !== undefined) options[key] = profile[key]
   }
-  mergeComponents(options, overrides.components)
-  const llm = loadLLMConfig(join(root, "llm.toml"), overrides)
+  mergeComponents(options, profile.components)
+  const llm = loadLLMConfig(join(root, "llm.toml"), profile)
   return { config, llm }
 }

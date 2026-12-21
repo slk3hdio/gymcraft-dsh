@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ActionParser, ActionParseError, ObservationRenderer } from "../dist/llm.js"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { ActionParser, ActionParseError, loadLLMConfig, ObservationRenderer } from "../dist/llm.js"
 import { ProtoMcAction } from "../node_modules/gymcraft/dist/generated/gymcraft/gym/action/action.js"
 import { ProtoMcObservation } from "../node_modules/gymcraft/dist/generated/gymcraft/gym/observation/observation.js"
 import reference from "./python-observation.json" with { type: "json" }
@@ -83,3 +86,26 @@ function renderParity() {
     () => new ObservationRenderer({ feedbackFields: ["unknown"] }), /未知/)
 }
 test("Nunjucks 全帧、反馈和状态与 Python 输出一致，空列表不渲染", renderParity)
+
+/** 项目 llm.toml 的显式字段优先，缺失字段继续使用 profile 设置。 */
+function configPriority(t) {
+  const directory = mkdtempSync(join(tmpdir(), "gymcraft-llm-config-"))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, "llm.toml")
+  const profile = {
+    task: "PROFILE_TASK", default_timeout_seconds: 2, max_timeout_seconds: 6, max_invalid_retries: 1,
+    float_precision: 0, feedback_fields: [],
+  }
+  writeFileSync(path, 'task="PROJECT_TASK"\ndefault_timeout_seconds=8\nmax_timeout_seconds=12\n' +
+    'max_invalid_retries=5\n[render]\nfloat_precision=4\nfeedback_fields=["gymcraft:menu"]\n')
+  assert.deepEqual(loadLLMConfig(path, profile), {
+    task: "PROJECT_TASK", defaultTimeout: 8, maxTimeout: 12, retries: 5,
+    render: { floatPrecision: 4, feedbackFields: ["gymcraft:menu"] },
+  })
+  writeFileSync(path, '[render]\nfloat_precision=3\n')
+  assert.deepEqual(loadLLMConfig(path, profile), {
+    task: "PROFILE_TASK", defaultTimeout: 2, maxTimeout: 6, retries: 1,
+    render: { floatPrecision: 3, feedbackFields: [] },
+  })
+}
+test("项目 LLM 配置优先于 profile，未设置字段使用 profile", configPriority)

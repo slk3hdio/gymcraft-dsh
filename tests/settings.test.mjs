@@ -19,32 +19,71 @@ async function settingsPage(form) {
   }
   assert.equal(registration.id, "gymcraft-dsh")
   const client = registration.factory(createRequire(import.meta.url))
-  client.apply({
+  const context = {
     configForms: {
       /** 配置命名空间由插件行 id 确定。 */
       get(id) { assert.equal(id, "gymcraft"); return form },
     },
     slots: {
-      /** 模拟插件管理页面声明插槽。 */
-      inject(name, install) { assert.equal(name, "plugins.bundle.config"); install() },
-      /** 校验组合包名与安装包一致。 */
+      /** 模拟宿主声明配置页、侧边栏和主面板插槽。 */
+      inject(_name, install) { install() },
+      /** 只渲染本测试关注的插件配置页，其余注册保持原样。 */
       register({ name, key }, component) {
-        assert.equal(name, "plugins.bundle.config")
+        if (name !== "plugins.bundle.config") return
         assert.equal(key, registration.id)
         Page = component
       },
     },
-  })
+    remote: {
+      /** Remote 只负责挂载描述，本测试不执行环境操作。 */
+      async $mount() { return async () => {} },
+    },
+    sidebarRightTabs: {
+      /** 模拟右侧 Tab 类型注册，本测试不渲染该页面。 */
+      register() { return () => {} },
+    },
+    locale: {
+      /** 模拟字典注册。 */
+      register() { return () => {} },
+      /** 测试直接使用中文键值。 */
+      bind() { return key => key },
+    },
+    /** 捕获宿主资源清理回调。 */
+    effect() {},
+  }
+  context.inject = (_names, callback) => callback(context)
+  await client.apply(context)
+  assert.ok(Page)
   return Page
 }
 
-/** 测试动态表单交互、版本保护和显式清空覆盖，避免仅验证宿主解析层。 */
+/** 测试显式默认值、动态表单交互、版本保护和恢复默认。 */
 async function editSettings() {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const writes = []
+  const defaults = Config({}).overrides.get()
+  assert.equal(defaults.address, "localhost:50051")
+  assert.equal("entity_uuid" in defaults, false)
+  assert.equal(defaults.max_actions_per_step, 9)
+  assert.equal("max_steps" in defaults, false)
+  assert.equal(defaults.max_invalid_retries, 3)
+  assert.equal(defaults.components.nearby_blocks.max_blocks, 128)
+  assert.equal(Object.keys(defaults.components).length, 15)
+  assert.equal(Object.values(defaults.components).reduce((count, item) => count + Object.keys(item).length, 0), 21)
+  assert.equal(defaults.components.pick_up_item.pickup_reach, 1.5)
+  assert.equal(defaults.components.use_item.entity_reach_distance, 3)
+  assert.equal(defaults.components.look_at.description_max_lines, 8)
+  assert.equal(defaults.components.nearby_entities.max_entities, 512)
+  assert.equal(defaults.components.nearby_items.max_items, 512)
+  assert.equal(defaults.components.world.structure_chunk_radius, 4)
+  assert.equal(defaults.components.chat.max_messages, 16)
+  assert.equal("swing_interval_ticks" in defaults.components.break_block, false)
+  assert.equal("scan_bounds" in defaults.components.nearby_blocks, false)
+  assert.equal("scan_bounds" in defaults.components.interesting_blocks, false)
+  assert.equal("max_length" in defaults.components.nearby_entities, false)
   /** 模拟宿主配置表单的类实例；方法访问 this，直接解构传递会丢失接收者。 */
   class HostForm {
-    snapshot = { status: "ready", value: { overrides: {} }, revision: 4, writable: true }
+    snapshot = { status: "ready", value: { overrides: defaults }, revision: 4, writable: true }
     listeners = new Set()
     /** 提供稳定的当前版本。 */
     getSnapshot() { return this.snapshot }
@@ -64,6 +103,17 @@ async function editSettings() {
   const Page = await settingsPage(new HostForm())
   let root
   await act(/** 渲染真实配置表单。 */ () => { root = create(React.createElement(Page)) })
+  assert.equal(root.root.findByProps({ name: "address" }).props.value, "localhost:50051")
+  assert.equal(root.root.findByProps({ name: "task" }).props.value, "Beat the game.")
+  assert.equal(root.root.find(
+    /** 读取原生复选框，而非同名 React 包装组件。 */
+    node => typeof node.type === "string" && node.props.name === "disable_vanilla_ai").props.checked, false)
+  assert.equal(root.root.find(
+    node => typeof node.type === "string" && node.props.name === "max_steps").props.value, "")
+  assert.equal(root.root.findByProps({ name: "move_to.speed" }).props.value, 1)
+  assert.equal(root.root.findByProps({ name: "last_actions" }).props.checked, true)
+  assert.doesNotMatch(JSON.stringify(root.toJSON()), /沿用项目配置|custom_feedback|entity_uuid|由服务端决定/)
+  assert.equal(root.root.findByType("strong").children.join(""), "全局配置")
   /** 编辑普通输入、复选框和数字字段。 */
   async function edit(name, value) {
     await act(/** 发送控件变更。 */ () => {
@@ -78,15 +128,13 @@ async function editSettings() {
       preventDefault() {},
     }))
   }
-  await edit("entity_uuid", "discarded")
+  await edit("task", "discarded")
   await act(/** 撤销尚未保存的修改。 */ () => root.root.findAllByType("button")[1].props.onClick())
-  assert.equal(root.root.findByProps({ name: "entity_uuid" }).props.value, "")
-  await edit("entity_uuid", "abc")
+  assert.equal(root.root.findByProps({ name: "task" }).props.value, "Beat the game.")
   await edit("seed", 0)
-  await edit("disable_vanilla_ai", "false")
+  await edit("disable_vanilla_ai", false)
   await edit("max_invalid_retries", 0)
   await edit("nearby_blocks.max_blocks", 12)
-  await edit("custom_feedback", true)
   await edit("gymcraft:chat", false)
   await edit("default_timeout_seconds", 12)
   await edit("max_timeout_seconds", 6)
@@ -99,21 +147,28 @@ async function editSettings() {
   await edit("nearby_items.radius", "")
   await save()
   assert.deepEqual(writes[0], {
-    entity_uuid: "abc", seed: 0, disable_vanilla_ai: false, max_invalid_retries: 0,
-    components: { nearby_blocks: { max_blocks: 12 } }, feedback_fields: ["last_actions", "gymcraft:health_log"],
+    ...defaults, seed: 0, disable_vanilla_ai: false, max_invalid_retries: 0,
+    components: { ...defaults.components, nearby_blocks: { ...defaults.components.nearby_blocks, max_blocks: 12 } },
+    feedback_fields: ["last_actions", "gymcraft:health_log"],
     default_timeout_seconds: 12, max_timeout_seconds: 18,
   })
-  // 取消所有反馈与恢复文件配置是两种不同的设置。
+  // 反馈字段可直接取消全部勾选，空数组会明确保存。
   await edit("last_actions", false)
   await edit("gymcraft:health_log", false)
   await save()
   assert.equal(writes.length, 2, root.root.findByProps({ role: "status" }).children.join(""))
   assert.deepEqual(writes[1].feedback_fields, [])
-  await act(/** 恢复继承仅修改草稿。 */ () => root.root.findAllByType("button")[0].props.onClick())
+  await act(/** 恢复默认仅修改草稿。 */ () => root.root.findAllByType("button")[0].props.onClick())
   assert.equal(writes.length, 2)
+  assert.equal(root.root.find(
+    /** 原生数值输入将未设置的随机种子显示为空字符串。 */
+    node => typeof node.type === "string" && node.props.name === "seed").props.value, "")
+  assert.equal(root.root.findByProps({ name: "max_invalid_retries" }).props.value, 3)
+  assert.equal(root.root.findByProps({ name: "gymcraft:chat" }).props.checked, true)
+  assert.match(root.root.findByProps({ role: "status" }).children.join(""), /默认值/)
   await save()
-  assert.deepEqual(writes[2], { components: {} })
+  assert.deepEqual(writes[2], defaults)
   await act(/** 卸载测试页面。 */ () => root.unmount())
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
 }
-test("DSH 插件配置页支持编辑、校验、保存和恢复项目配置", editSettings)
+test("DSH 插件配置页显式保存默认值，并支持编辑、校验和恢复默认", editSettings)

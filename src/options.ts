@@ -1,7 +1,10 @@
-/** 配置页只提交显式覆盖的字段。空数组表示不保留反馈位，缺席表示沿用文件。 */
+/** profile 配置字段。项目 TOML 的同名显式字段仍具有更高优先级。 */
+/** 组件扩展值的静态边界保持 unknown，写入前由 isComponentValue 递归校验。 */
+export type ComponentValue = unknown
+export type ComponentOptions = Readonly<Record<string, ComponentValue>>
+
 export interface Overrides {
   address?: string
-  entity_uuid?: string
   seed?: number
   disable_vanilla_ai?: boolean
   max_actions_per_step?: number
@@ -12,7 +15,7 @@ export interface Overrides {
   max_invalid_retries?: number
   float_precision?: number
   feedback_fields?: readonly string[]
-  components?: Record<string, Record<string, number | boolean>>
+  components?: Record<string, ComponentOptions>
 }
 
 /** 键与观测模板的组件标识保持一致。 */
@@ -24,6 +27,49 @@ export const feedbackLabels: Record<string, string> = {
 }
 
 export const defaultFeedback = ["last_actions", "gymcraft:chat", "gymcraft:health_log"]
+
+/** 创建一份独立的内置默认配置，避免界面编辑修改共享数组或组件参数。 */
+export function createDefaultOverrides() {
+  return {
+    address: "localhost:50051",
+    task: "Beat the game.",
+    disable_vanilla_ai: false,
+    max_actions_per_step: 9,
+    default_timeout_seconds: 10,
+    max_timeout_seconds: 60,
+    max_invalid_retries: 3,
+    float_precision: 2,
+    feedback_fields: [...defaultFeedback],
+    components: {
+      move_to: { speed: 1 },
+      swim_to: { speed: 1 },
+      break_block: { reach_distance: 4.5 },
+      set_block: { reach_distance: 4.5 },
+      pick_up_item: { pickup_reach: 1.5, speed: 1 },
+      use_item: { block_reach_distance: 4.5, entity_reach_distance: 3 },
+      look_at: { description_max_lines: 8 },
+      respawn: { keep_inventory: true },
+      nearby_blocks: { max_blocks: 128, max_visited: 256 },
+      interesting_blocks: { max_blocks: 128, max_visited: 256 },
+      nearby_entities: { radius: 16, max_entities: 512 },
+      nearby_items: { radius: 16, max_items: 512 },
+      world: { structure_chunk_radius: 4 },
+      chat: { max_messages: 16 },
+      health_log: { max_records: 16 },
+    },
+  } satisfies Overrides
+}
+
+/** 为旧版或手工编写的部分 profile 配置补齐默认值，组件按参数合并。 */
+export function withDefaultOverrides(input: Overrides = {}): Overrides {
+  const defaults = createDefaultOverrides()
+  const components: NonNullable<Overrides["components"]> = defaults.components
+  for (const [id, values] of Object.entries(input.components ?? {})) {
+    const key = canonicalComponentId(id)
+    components[key] = { ...components[key], ...values }
+  }
+  return { ...defaults, ...input, components }
+}
 
 /** 组件按服务端短名组织，参数类型决定输入控件和校验规则。 */
 export const componentFields = [
@@ -50,6 +96,23 @@ export const componentFields = [
   ["health_log", "max_records", "受伤记录条数", "integer"],
 ] as const
 
+const knownComponentIds: ReadonlySet<string> = new Set(componentFields.map(([id]) => id))
+
+/** 仅在有效值视图归并内置命名空间，原始文件键仍由工作区读写层单独保留。 */
+export function canonicalComponentId(id: string): string {
+  const short = id.startsWith("gymcraft:") ? id.slice("gymcraft:".length) : id
+  return knownComponentIds.has(short) ? short : id
+}
+
+/** 判断一个值能否安全穿过 TOML/JSON/Struct，拒绝 NaN、BigInt、Date 和 undefined。 */
+export function isComponentValue(value: unknown): value is ComponentValue {
+  if (typeof value === "string" || typeof value === "boolean") return true
+  if (typeof value === "number") return Number.isFinite(value)
+  if (Array.isArray(value)) return value.every(isComponentValue)
+  if (typeof value !== "object" || value === null || value instanceof Date) return false
+  return Object.values(value).every(isComponentValue)
+}
+
 /** 保存前和启动前共用的跨字段检查，不向环境发起请求。 */
 export function validateOverrides(input: Overrides): void {
   const { default_timeout_seconds: timeout, max_timeout_seconds: max } = input
@@ -63,6 +126,11 @@ export function validateOverrides(input: Overrides): void {
     } else if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 ||
       (type === "integer" && (!Number.isInteger(value) || value > 2147483647))) {
       throw Error(kindLabel + (type === "integer" ? "需要正整数" : "必须大于零"))
+    }
+  }
+  for (const [id, values] of Object.entries(input.components ?? {})) {
+    for (const [key, value] of Object.entries(values)) {
+      if (!isComponentValue(value)) throw Error(`组件参数 ${id}.${key} 必须是可 JSON 表示的值`)
     }
   }
 }

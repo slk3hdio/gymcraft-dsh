@@ -6,8 +6,9 @@ import { join } from "node:path"
 import { Server, ServerCredentials } from "@grpc/grpc-js"
 import { Context } from "@deepseek-ai/cordis"
 import Loader from "@deepseek-ai/cordis-plugin-loader"
+import TypertGatewayService from "@deepseek-ai/dsh-api-gateway"
+import TypertRegistry from "@deepseek-ai/dsh-typert-registry"
 import SettingsForms from "@deepseek-ai/dsh-settings"
-import Commands from "@deepseek-ai/dsh-commands"
 import { defineTool } from "@deepseek-ai/dsh-tools"
 import { createUserMessage, LlmAdapter } from "@deepseek-ai/dsh-llm"
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from "@deepseek-ai/dsh-agent-loop-testkit"
@@ -19,6 +20,13 @@ async function serverFixture(t, until) {
   const server = new Server()
   const log = { resets: [], steps: [], closes: 0 }
   server.addService(GymEnvServiceService, {
+    /** 返回一个空闲环境和一个占用环境，供侧边栏自动发现。 */
+    listEnvironments(_call, done) {
+      done(null, { environments: [
+        { entityUuid: "test", envType: "gymcraft:test", connected: false },
+        { entityUuid: "occupied", envType: "gymcraft:test", connected: true },
+      ] })
+    },
     /** 握手只开放跳跃。 */
     connect({ request }, done) {
       done(null, ConnectResponse.create({
@@ -50,7 +58,7 @@ async function serverFixture(t, until) {
       (err, value) => err ? reject(err) : resolve(value)))
   const cwd = mkdtempSync(join(tmpdir(), "gymcraft-dsh-"))
   // 根目录放入可用的旧配置，验证插件不会误连旧环境。
-  writeFileSync(join(cwd, "environment.toml"), '[environment]\naddress="127.0.0.1:' + port + '"\nentity_uuid="test"\n[reset]\nseed=0\n')
+  writeFileSync(join(cwd, "environment.toml"), '[environment]\naddress="127.0.0.1:' + port + '"\n[reset]\nseed=0\n')
   writeFileSync(join(cwd, "llm.toml"), 'task="TEST_TASK"\ndefault_timeout_seconds=8\n')
   t.after(
     /** 仅清理本测试创建的随机临时目录和 RPC 服务。 */
@@ -90,11 +98,29 @@ async function realLoop(t) {
   await mountAgentLoopTestDependencies(ctx)
   const model = new ScriptedModel()
   ctx.llm.registerAdapter(["test"], model)
-  await ctx.plugin(Commands)
   await ctx.plugin(plugin)
   const driver = await mountAgentLoopTestHarness(ctx)
   const agent = await driver.create("test-1", { provider: "test", model: "dummy" }, { cwd })
   const untouched = await driver.create("test-2", { provider: "test", model: "dummy" }, { cwd })
+  if (!ctx.get("typert")) await ctx.plugin(TypertRegistry)
+  if (!ctx.get("remoteAccess")) {
+    ctx.provide("remoteAccess", {
+      /** 测试调用使用 owner 身份，不需要额外的访问策略。 */
+      decide() { return { kind: "allow" } },
+      /** owner 可以读取所有测试结果。 */
+      allows() { return true },
+    })
+  }
+  if (!ctx.get("typertGateway")) await ctx.plugin(TypertGatewayService)
+  const peer = { id: "gateway-test", ctx, principal: { kind: "owner" },
+    signal: new AbortController().signal, interactions: "answer", async dispose() {} }
+  /** 通过与浏览器相同的 Host Gateway 入口调用 GymCraft Remote。 */
+  function invoke(method, args = {}) {
+    return ctx.typertGateway.invoke({ namespace: "gymcraft", method,
+      args: { sessionId: agent.session.id, ...args }, peer })
+  }
+  assert.equal((await invoke("status")).phase, "stopped")
+  assert.deepEqual((await invoke("workspace")).explicit, {})
   const errors = []
   ctx.on("agent/error",
     /** 收集驱动器异步错误。 */
@@ -108,22 +134,41 @@ async function realLoop(t) {
     /** 返回其他工具的标志文本。 */
     async execute() { otherCalls++; return "OTHER_RESULT" },
   }))
-  /** 执行用户命令，返回命令本身的结果。 */
-  async function command(sub) {
-    return (await ctx.commands.execute(agent, "/gymcraft " + sub, [], new AbortController().signal)).result
+  /** 直接执行侧边栏共用的 Host 操作，并保留旧断言需要的结果形状。 */
+  async function command(sub, entityUuid = "test") {
+    const service = ctx.get("gymcraft")
+    assert.ok(service)
+    try {
+      if (sub === "status") return { kind: "success", text: (await invoke("status")).text }
+      if (sub === "stop") return { kind: "success", text: (await invoke("stop")).text }
+      const match = /^start(?:\s+([\s\S]*))?$/.exec(sub)
+      if (!match) throw Error("未知测试操作")
+      const result = await invoke("start", { request: { entityUuid, task: match[1] ?? "" } })
+      return { kind: "success", text: result.text }
+    } catch (error) {
+      return { kind: "error", text: error instanceof Error ? error.message : String(error) }
+    }
   }
-  // 首次启动只在 .gymcraft 下生成模板，不读取旧配置或重置环境。
+  assert.equal(ctx.get("commands")?.find(agent, "gymcraft"), undefined)
+  // 未选择实体时启动会拒绝，但不会自动创建或读取旧配置。
   const configDir = join(cwd, ".gymcraft")
-  const missing = await command("start")
+  const missing = await command("start", "")
   assert.equal(missing.kind, "error")
-  assert.match(missing.text, /\.gymcraft\/environment\.toml/)
-  assert.match(readFileSync(join(configDir, "environment.toml"), "utf8"), /# entity_uuid/)
+  assert.match(missing.text, /选择环境实体/)
+  assert.equal(existsSync(configDir), false)
+  mkdirSync(configDir, { recursive: true })
   copyFileSync(join(cwd, "environment.toml"), join(configDir, "environment.toml"))
-  const noTask = await command("start")
-  assert.equal(noTask.kind, "error")
-  assert.match(noTask.text, /\.gymcraft\/llm\.toml/)
-  assert.equal(log.resets.length, 0)
   copyFileSync(join(cwd, "llm.toml"), join(configDir, "llm.toml"))
+  const detected = await invoke("environments")
+  assert.equal(detected.items.length, 2)
+  assert.equal(detected.items.find(item => item.entityUuid === "test")?.connected, false)
+  assert.equal(detected.items.find(item => item.entityUuid === "occupied")?.connected, true)
+  await assert.rejects(
+    /** 发现地址与工作区新地址不一致时，必须在连接和 reset 前拒绝。 */
+    ctx.get("gymcraft").start(agent.session.id,
+      { entityUuid: "test", task: "TEST_TASK", address: "127.0.0.1:1" }, new AbortController().signal),
+    /地址已变化/)
+  assert.equal(log.resets.length, 0)
 
   // 连续动作间插入另一个工具以及不应推进的非法 DSL。
   model.script = ["/jump", "other", "/noop", ...Array(98).fill("/jump")]
@@ -134,7 +179,7 @@ async function realLoop(t) {
   assert.equal(log.steps.length, 99)
   assert.equal(otherCalls, 1)
   assert.equal(log.resets[0].seed, 0)
-  assert.equal(log.resets[0].options.disable_vanilla_ai, true)
+  assert.equal(log.resets[0].options.disable_vanilla_ai, false)
   assert.equal(log.steps[0].timeoutSeconds, 8)
   assert.equal((await command("start")).kind, "error")
   assert.equal(log.resets.length, 1)
@@ -268,12 +313,12 @@ async function parallelCalls(t) {
   const model = new ScriptedModel()
   model.script = [["/jump\n/jump", "/jump"]]
   ctx.llm.registerAdapter(["test"], model)
-  await ctx.plugin(Commands)
   await ctx.plugin(plugin)
   const driver = await mountAgentLoopTestHarness(ctx)
   const agent = await driver.create("multi", { provider: "test", model: "dummy" }, { cwd })
-  const started = await ctx.commands.execute(agent, "/gymcraft start 连续跳跃", [], new AbortController().signal)
-  assert.equal(started.result.kind, "success")
+  const started = await ctx.get("gymcraft").start(agent.session.id,
+    { entityUuid: "test", task: "连续跳跃" }, new AbortController().signal)
+  assert.equal(started.phase, "running")
   await agent.whenIdle()
   assert.equal(log.steps.length, 2)
   assert.equal(model.requests.length, 2)
@@ -289,13 +334,14 @@ async function parallelCalls(t) {
   assert.match(notices[1].content[1].text, /STATE_1!/)
   assert.notEqual(notices[1].source.callId, notices[2].source.callId)
   assert.equal(notices[2].source.gameStep, 2)
-  await ctx.commands.execute(agent, "/gymcraft stop", [], new AbortController().signal)
+  await ctx.get("gymcraft").stop(agent.session.id)
 }
 test("多次工具调用的轨迹逐步保留，模型只见最终状态", parallelCalls)
 
-/** 用实际 Cordis 插件配置覆盖项目文件，检查连接、组件合并与配置继承。 */
+/** 用实际 Cordis 插件配置作为项目文件的回退，检查连接、组件合并与配置优先级。 */
 async function configuredGame(t) {
   const { cwd, log, address } = await serverFixture(t, 1)
+  const projectServer = await serverFixture(t, 1)
   const ctx = new Context()
   t.after(
     /** 释放已安装的测试插件。 */
@@ -303,50 +349,63 @@ async function configuredGame(t) {
   await mountAgentLoopTestDependencies(ctx)
   const model = new ScriptedModel()
   ctx.llm.registerAdapter(["test"], model)
-  await ctx.plugin(Commands)
   await ctx.plugin(Loader)
   ctx.loader.builtins.gymcraft = plugin
   const id = await ctx.loader.create({ name: "cordis:gymcraft", config: { overrides: {
-    address, entity_uuid: "from-settings", task: "UI_TASK", seed: 0, disable_vanilla_ai: false,
+    address, task: "UI_TASK", seed: 0, disable_vanilla_ai: false,
     max_actions_per_step: 0, default_timeout_seconds: 3, max_timeout_seconds: 7,
-    feedback_fields: [], float_precision: 0, components: { nearby_blocks: { max_blocks: 8 } },
+    feedback_fields: [], float_precision: 0,
+    components: { nearby_blocks: { max_blocks: 8, max_visited: 64 } },
   } } })
   const driver = await mountAgentLoopTestHarness(ctx)
   const agent = await driver.create("settings", { provider: "test", model: "dummy" }, { cwd })
-  /** 在同一会话中启动或停止，启动命令覆盖默认任务。 */
-  async function command(action) {
-    const result = (await ctx.commands.execute(agent, "/gymcraft " + action, [], new AbortController().signal)).result
-    assert.equal(result.kind, "success", result.text)
+  /** 在同一会话中执行面板操作，显式传入自动检测后选择的实体。 */
+  async function command(action, entityUuid = "from-file") {
+    const service = ctx.get("gymcraft")
+    const result = action === "status" ? service.status(agent.session.id)
+      : action === "stop" ? await service.stop(agent.session.id)
+        : await service.start(agent.session.id,
+          { entityUuid, task: action.replace(/^start(?:\s+|$)/, "") }, new AbortController().signal)
     await agent.whenIdle()
     return result.text
   }
   // 只依赖界面设置也能启动，且不会在工作目录生成配置文件。
   const root = join(cwd, ".gymcraft")
   model.script = ["/jump"]
-  assert.match(await command("start"), /from-settings/)
+  assert.match(await command("start", "from-settings"), /from-settings/)
   assert.match(JSON.stringify(model.requests[0].messages), /UI_TASK/)
   assert.equal(existsSync(root), false)
   assert.equal(log.resets[0].seed, 0)
   assert.equal(log.resets[0].options.disable_vanilla_ai, false)
   assert.equal(log.resets[0].options.max_actions_per_step, 0)
+  assert.equal(log.resets[0].options.max_steps, undefined)
+  assert.equal(log.resets[0].options.components.move_to.speed, 1)
   assert.equal(log.steps[0].timeoutSeconds, 3)
   assert.match(JSON.stringify(model.requests[1].messages), /x=-1 y=75 z=3/)
   await command("stop")
 
-  // 文件里未覆盖的键保留，覆盖项与带命名空间的组件合并。
+  // 项目显式字段优先，缺失字段和组件参数回退到 profile。
   mkdirSync(root)
-  const original = '[environment]\naddress="bad:0"\nentity_uuid="old"\n[reset]\nseed=9\n[reset.options]\n' +
-    'max_steps=33\ndisable_vanilla_ai=true\n[reset.options.components."gymcraft:nearby_blocks"]\nmax_blocks=6\nmax_visited=128\n'
+  const original = '[environment]\naddress="' + projectServer.address + '"\n[reset]\nseed=9\n' +
+    '[reset.options]\nmax_steps=33\ndisable_vanilla_ai=true\n' +
+    '[reset.options.components."gymcraft:nearby_blocks"]\nmax_blocks=6\n'
   writeFileSync(join(root, "environment.toml"), original)
-  writeFileSync(join(root, "llm.toml"), 'task="FILE_TASK"\ndefault_timeout_seconds=8\n[render]\nfloat_precision=2\n')
+  writeFileSync(join(root, "llm.toml"),
+    'task="FILE_TASK"\ndefault_timeout_seconds=8\nmax_timeout_seconds=12\n[render]\nfloat_precision=2\n')
   const offset = model.requests.length
+  model.script = ["/jump"]
   await command("start DIRECT_TASK")
   assert.match(JSON.stringify(model.requests[offset].messages), /DIRECT_TASK/)
   assert.doesNotMatch(JSON.stringify(model.requests[offset].messages), /FILE_TASK/)
-  assert.deepEqual(log.resets[1].options.components, { "gymcraft:nearby_blocks": { max_blocks: 8, max_visited: 128 } })
-  assert.equal(log.resets[1].options.max_steps, 33)
-  assert.equal(log.resets[1].options.disable_vanilla_ai, false)
-  assert.equal(log.resets[1].seed, 0)
+  assert.equal(log.resets.length, 1)
+  assert.deepEqual(projectServer.log.resets[0].options.components["gymcraft:nearby_blocks"],
+    { max_blocks: 6, max_visited: 64 })
+  assert.equal(projectServer.log.resets[0].options.max_steps, 33)
+  assert.equal(projectServer.log.resets[0].options.max_actions_per_step, 0)
+  assert.equal(projectServer.log.resets[0].options.disable_vanilla_ai, true)
+  assert.equal(projectServer.log.resets[0].seed, 9)
+  assert.equal(projectServer.log.steps[0].timeoutSeconds, 8)
+  assert.match(JSON.stringify(model.requests[offset + 1].messages), /x=-1.1 y=75 z=2.9/)
   // 界面更新只在下一次显式启动时读取，当前连接和回合不变。
   // 使用 DSH 实际的配置投影和修改服务，仅将持久化层替换为内存中的 Loader。
   ctx.provide("profileContext", { home: cwd, name: "test" })
@@ -365,22 +424,32 @@ async function configuredGame(t) {
   })
   await ctx.plugin(SettingsForms)
   const [before] = ctx.settings.describe()
-  assert.equal(before.value.overrides.entity_uuid, "from-settings")
-  const next = { address, entity_uuid: "next-session", task: "NEXT_TASK" }
+  assert.equal("entity_uuid" in before.value.overrides, false)
+  const next = { address, task: "NEXT_TASK" }
   await ctx.settings.mutate(id, [{ op: "set", path: ["overrides"], value: next }], before.revision)
   const [after] = ctx.settings.describe()
   assert.deepEqual(after.value.overrides, { ...next, components: {} })
   assert.ok(after.revision > before.revision)
-  assert.match(await command("status"), /from-settings/)
-  assert.equal(log.resets.length, 2)
+  assert.match(await command("status"), /from-file/)
+  assert.equal(log.resets.length, 1)
+  assert.equal(projectServer.log.resets.length, 1)
   await command("stop")
-  assert.match(await command("start"), /next-session/)
-  assert.equal(log.resets[2].seed, 9)
-  assert.equal(log.resets[2].options.disable_vanilla_ai, true)
-  assert.match(JSON.stringify(model.requests.at(-1).messages), /NEXT_TASK/)
+  assert.match(await command("start"), /from-file/)
+  assert.equal(projectServer.log.resets[1].seed, 9)
+  assert.equal(projectServer.log.resets[1].options.disable_vanilla_ai, true)
+  const latestTask = model.requests.at(-1).messages.filter(
+    /** 历史任务会保留在上下文中，只检查本次启动提交的最新用户任务。 */
+    message => message.role === "user" && message.source.kind === "user").at(-1).content[0].text
+  assert.equal(latestTask, "FILE_TASK")
   assert.equal(readFileSync(join(root, "environment.toml"), "utf8"), original)
+  await command("stop")
+  // 文件存在但未显式设置地址时，SDK 的默认地址不能盖住 profile 地址。
+  writeFileSync(join(root, "environment.toml"), original.replace(/address="[^"]+"\n/, ""))
+  assert.match(await command("start"), /from-file/)
+  assert.equal(log.resets.length, 2)
+  assert.equal(projectServer.log.resets.length, 2)
   await command("stop")
   await ctx.settings.mutate(id, [{ op: "set", path: ["overrides"], value: {} }], after.revision)
   assert.deepEqual(ctx.settings.describe()[0].value.overrides, { components: {} })
 }
-test("插件配置可单独运行，也可按字段覆盖项目 TOML", configuredGame)
+test("项目 TOML 优先于插件配置，缺失字段回退到插件配置", configuredGame)

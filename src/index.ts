@@ -1,21 +1,37 @@
 import type { Context, Volatile } from "@deepseek-ai/cordis"
 import type { Agent } from "@deepseek-ai/dsh-agent"
-import type {} from "@deepseek-ai/dsh-commands"
 import type { Session } from "@deepseek-ai/dsh-session"
+import type {} from "@deepseek-ai/dsh-session-store"
 import type {} from "@deepseek-ai/dsh-working-directory"
+import { listEnvironments } from "gymcraft"
 import { recoverObservation } from "./observation.js"
 import { Game } from "./game.js"
-
+import { GymcraftRemoteService } from "./service.js"
+import { resolveSettings } from "./settings.js"
+import { readWorkspaceSettings, saveWorkspaceSettings } from "./workspace.js"
+import type { GameStatus, SaveWorkspaceRequest, StartRequest } from "./protocol.js"
 import type { Overrides } from "./options.js"
 export { Config } from "./settings.js"
 
 export const name = "gymcraft"
-export const inject = ["commands", "agents", "sessions", "tools"]
+export const inject = ["agents", "sessions", "tools"]
 
-/** 注册交互式命令和观测钩子，不改变模型配置、工具策略或未启动游戏的会话。 */
+/** 注册工作区 Remote 操作和观测钩子，不添加斜杠命令或修改其他工具策略。 */
 export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }): void {
   const games = new Map<Session, Game>()
   const starting = new Map<Session, AbortController>()
+
+  /** 根据 Remote 字符串标识查找已加载会话。 */
+  function sessionOf(sessionId: string): Session {
+    const session = ctx.sessions.get(sessionId as Session["id"])
+    if (!session) throw Error("目标会话不存在或尚未加载")
+    return session
+  }
+
+  /** 返回会话当前工作目录，供配置读写与环境发现共用。 */
+  function directoryOf(session: Session): string {
+    return ctx.get("workingDirectory")?.get(session) ?? session.header.cwd ?? process.cwd()
+  }
 
   /** 关闭精确匹配的会话，也撤销可能尚未完成的启动。 */
   async function stop(session: Session): Promise<void> {
@@ -27,21 +43,20 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
   }
 
   /** 拒绝误触发的二次重置，成功登记后再提交任务。 */
-  async function start(agent: Agent, task: string, signal: AbortSignal): Promise<string> {
+  async function start(agent: Agent, request: StartRequest, signal: AbortSignal): Promise<void> {
     const { session } = agent
-    if (games.has(session) || starting.has(session)) throw Error("游戏正在运行，请先 /gymcraft stop")
+    if (games.has(session) || starting.has(session)) throw Error("游戏正在运行，请先停止当前环境")
     if (agent.status !== "idle") throw Error("请在 Agent 空闲时启动游戏")
     const controller = new AbortController()
     starting.set(session, controller)
     const abort = AbortSignal.any([signal, controller.signal])
     try {
-      const root = ctx.get("workingDirectory")?.get(session) ?? session.header.cwd ?? process.cwd()
-      const game = await Game.start(agent, root, task, abort, settings.overrides.get())
+      const game = await Game.start(agent, directoryOf(session), request.task,
+        request.entityUuid, abort, settings.overrides.get(), request.address)
       games.set(session, game)
       try {
         abort.throwIfAborted()
         game.begin()
-        return game.status
       } catch (error) {
         await stop(session)
         throw error
@@ -51,29 +66,57 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
     }
   }
 
-  // 斜杠命令由用户发起，模型侧只暴露动作工具。
-  ctx.commands.register({
-    name: "gymcraft",
-    description: "启动、查看或停止 Minecraft 环境。start 会恢复环境基线。",
-    input: { hint: "start [任务] | status | stop" },
-    /** 根据子命令操作当前游戏，返回仅用户可见的状态。 */
-    async handler({ agent, rawInput, signal }) {
-      const input = rawInput.trim()
-      const session = agent.session
-      if (input === "status") {
-        return { kind: "success", text: games.get(session)?.status ?? (starting.has(session) ? "正在启动" : "未连接") }
-      }
-      if (input === "stop") {
-        await stop(session)
-        return { kind: "success", text: "已停止 GymCraft" }
-      }
-      const match = /^start(?:\s+([\s\S]*))?$/.exec(input)
-      if (!match) return { kind: "error", text: "用法：/gymcraft start [任务] | status | stop" }
-      try {
-        return { kind: "success", text: await start(agent, match[1] ?? "", signal) }
-      } catch (error) {
-        return { kind: "error", text: error instanceof Error ? error.message : String(error) }
-      }
+  /** 生成面板状态；查询本身不会连接游戏或唤醒冷会话。 */
+  function status(sessionId: string): GameStatus {
+    const session = ctx.sessions.get(sessionId as Session["id"])
+    const agent = ctx.agents.get(sessionId as Session["id"])
+    if (!session) {
+      return { available: false, agentReady: false, phase: "unavailable", text: "目标会话未加载", steps: 0 }
+    }
+    const game = games.get(session)
+    if (!game) {
+      const phase = starting.has(session) ? "starting" : "stopped"
+      return { available: true, agentReady: Boolean(agent), phase,
+        text: phase === "starting" ? "正在启动环境" : "未连接", steps: 0 }
+    }
+    const snapshot = game.snapshot
+    return { available: true, agentReady: Boolean(agent), phase: snapshot.done ? "ended" : "running",
+      text: game.status, entityUuid: snapshot.entityUuid, steps: snapshot.steps }
+  }
+
+  // 所有 UI 操作复用这里的同一实现，模型侧仍只获得动作工具。
+  new GymcraftRemoteService(ctx, {
+    status,
+    /** 自动列出当前工作区地址的环境，不修改任何配置。 */
+    async environments(sessionId, signal) {
+      signal.throwIfAborted()
+      const session = sessionOf(sessionId)
+      const { config } = resolveSettings(directoryOf(session), settings.overrides.get())
+      const items = await listEnvironments(config.environment.address)
+      signal.throwIfAborted()
+      return { address: config.environment.address, items }
+    },
+    /** 读取当前工作区文件与全局回退后的有效值。 */
+    workspace(sessionId) {
+      return readWorkspaceSettings(directoryOf(sessionOf(sessionId)), settings.overrides.get())
+    },
+    /** 使用读取版本保存完整工作区草稿。 */
+    saveWorkspace(sessionId, request: SaveWorkspaceRequest) {
+      return saveWorkspaceSettings(directoryOf(sessionOf(sessionId)), settings.overrides.get(),
+        request.revision, request.values)
+    },
+    /** 启动前解析目标 Agent，实体仅作为本次请求参数传递。 */
+    async start(sessionId, request, signal) {
+      sessionOf(sessionId)
+      const agent = ctx.agents.get(sessionId as Session["id"])
+      if (!agent) throw Error("请先在 DSH 中打开目标会话，再启动环境")
+      await start(agent, request, signal)
+      return status(sessionId)
+    },
+    /** 停止后返回最新面板状态。 */
+    async stop(sessionId) {
+      await stop(sessionOf(sessionId))
+      return status(sessionId)
     },
   })
 

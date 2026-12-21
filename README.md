@@ -4,48 +4,78 @@
 
 ## 安装
 
-当前适配 DSH `0.3.0-rc.4`，Node.js `^24.22.3 || >=26.13.1`，GymCraft 协议 v2。使用支持交互命令和原生工具的 DSH 配置。按 [DSH 组合包说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/user/develop/basic/publish.zh.md) 使用以下命令安装并启动。请将包路径替换为实际绝对路径，示例使用内置 `web`，也可将两处 `web` 换成现有交互式 profile 的名字。
+当前适配 DSH `0.3.0-rc.4`，Node.js `^24.22.3 || >=26.13.1`，GymCraft 协议 v2。使用支持侧边栏面板和原生工具的 DSH 配置。按 [DSH 组合包说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/user/develop/basic/publish.zh.md) 使用以下命令安装并启动。请将包路径替换为实际绝对路径，示例使用内置 `web`，也可将两处 `web` 换成现有交互式 profile 的名字。
 
 ```sh
-dsh plugin --profile web add D:/projects/minecraft/gymcraft-dsh/gymcraft-dsh-0.1.3.tgz
+dsh plugin --profile web add D:/projects/minecraft/gymcraft-dsh/gymcraft-dsh-0.1.7.tgz
 dsh --profile web
 ```
 
 安装时 DSH 会在 profile 目录调用 pnpm 下载依赖。包内已编入 GymCraft TypeScript SDK 并带有 Nunjucks 模板，运行时无需相邻的 GymCraft 源码。
 
-## 插件配置
+## 全局配置
 
-在游戏内创建或挂载环境，然后在 DSH 的「插件 → 已安装 → gymcraft-dsh」详情页填入服务地址、实体 UUID 和默认任务，点击「保存」。本机默认地址为 `localhost:50051`。配置好 UUID 后可以直接启动，无需创建 TOML 文件。
+在 DSH 的「插件 → 已安装 → gymcraft-dsh」详情页设置所有工作区共用的默认服务地址、默认任务和运行参数，点击「保存」。本机默认地址为 `localhost:50051`。实体 UUID 不属于全局配置，改在当前会话的右侧 GymCraft 工具 Tab 中选择。「恢复默认」指恢复下面列出的全局内置默认值。
 
-- **环境重置** 包含随机种子、禁用原版 AI、每步动作上限和任务环境支持的回合步数上限。
-- **动作与观测** 包含批次默认超时、最长超时、非法动作重试次数、观测小数位数及反馈字段。勾选的字段随工具结果保留。开启自定义后全部取消勾选会将所有字段放到最新观测，关闭自定义则沿用文件设置。
-- **组件参数** 包含动作距离和速度、复活保留物品、观测半径、条数等。只填写目标环境已装配的组件。服务端会跨 reset 保留组件参数，清空界面覆盖后若项目也没有设置该参数，服务端仍可能沿用上一次的值。
+界面直接显示并保存完整默认值：
 
-界面设置保存在当前 DSH profile，影响该 profile 下的所有项目。启动时按字段依次取命令中的任务、界面设置、工作目录下的 TOML 和默认值。组件按参数合并。留空或选择「沿用项目配置」可恢复单项继承，点击「全部沿用项目配置」后保存可清空全部覆盖。保存不会改写项目文件、连接服务器或干扰正在进行的游戏。新设置在下次 `/gymcraft start` 时生效。
+| 配置 | 默认值 |
+| --- | --- |
+| 服务地址 | `localhost:50051` |
+| 默认任务 | `Beat the game.` |
+| 随机种子 | 不指定，随机生成 |
+| 禁用原版 AI | 关闭 |
+| 每步动作上限 | `9`；`0` 或负数表示不限制 |
+| 回合步数上限 | 不统一指定；parkour=`256`、iron_mining=`128`、mining=`512`、warden=`256`，其他环境忽略 |
+| 默认 / 最长动作超时 | `10` / `60` 秒 |
+| 非法动作重试次数 | `3` |
+| 观测小数位数 | `2` |
+| 工具历史反馈字段 | 动作结果、聊天、受伤记录 |
 
-## 开始一局
+内置组件参数已按服务端 `applyOptions()` 覆盖全部 15 个组件、21 个可 reset 修改的键，不包括 space spec、动作负载、观测输出和 `swing_interval_ticks` / `scan_bounds` 等不可通过 options 修改的字段。默认值取自组件类初始值：
 
-如果不同项目使用不同的实体，可在插件界面留空实体 UUID，在各会话工作目录下分别配置 `.gymcraft/environment.toml`。界面未配置 UUID 且文件缺失时，首次启动会创建配置模板。将示例 UUID 换成受控实体的 UUID。支持 SDK 的 `[reset]` 和 `[reset.options.components.*]` 配置。
+| 组件 | 参数与默认值 |
+| --- | --- |
+| `move_to` / `swim_to` | `speed=1.0` |
+| `break_block` / `set_block` | `reach_distance=4.5` |
+| `pick_up_item` | `pickup_reach=1.5`、`speed=1.0` |
+| `use_item` | `block_reach_distance=4.5`、`entity_reach_distance=3.0` |
+| `look_at` | `description_max_lines=8` |
+| `respawn` | `keep_inventory=true` |
+| `nearby_blocks` / `interesting_blocks` | `max_blocks=128`、`max_visited=256` |
+| `nearby_entities` / `nearby_items` | `radius=16`、`max_entities/max_items=512` |
+| `world` | `structure_chunk_radius=4` |
+| `chat` / `health_log` | `max_messages/max_records=16` |
+
+具体环境构造器可以覆盖这些初始值，例如 general 的 `nearby_blocks.max_blocks=32`、parkour 为 `64`，iron_mining 和 mining 的 `pickup_reach=2.0`。当前 RPC 不提供组件 options schema 或当前值查询，因此插件以组件类默认值作为内置回退；组件参数跨 reset 持久，未指定的键保持当前值。
+
+界面设置保存在当前 DSH profile，影响该 profile 下的所有项目。启动时按字段依次取本次任务、工作目录下的 TOML 和界面设置，项目文件与组件参数均优先于同名 profile 设置。点击「恢复默认」会填入以上值并清除额外组件设置，但仍需点击「保存」才会生效。保存不会改写项目文件、连接服务器或干扰正在进行的游戏。新设置在下次启动时生效；服务端可能跨 reset 保留组件参数。
+
+## 右侧会话环境面板
+
+在当前会话的右侧工具页选择「GymCraft 环境」；如果首页没有固定卡片，可从「更多工具」打开。面板由宿主直接绑定当前会话，不再提供会话下拉框。打开后自动读取该会话工作区的配置并调用 `ListEnvironments` 检测服务地址下的环境。下拉框显示环境类型、实体 UUID 和占用状态，已占用项不可选择。只有一个空闲环境时会自动选中；选择记录仅保存在浏览器中，不写入 TOML。
+
+状态卡片显示连接状态、步数和当前实体。填写「本次任务」并选择实体后，点击「启动并重置」。留空时使用工作区的默认任务。目标会话必须已经在 DSH 中打开，且 Agent 处于空闲状态。点击「停止」会撤下动作工具，等待在途动作并释放连接，不会额外 reset。回合自然结束后也需先停止，才能再次启动。模型主动结束回答不会关闭环境，直接发消息即可继续。
+
+**启动会执行一次 reset，恢复环境基线。** 插件加载、打开历史会话、查询状态均不会连接游戏；打开面板或点击「刷新」只会查询环境列表。连接仅属于启动它的 Agent，进程重启后不会自动恢复。
+
+### 工作区配置
+
+面板下方显示与全局设置相同的字段。首次读取或某个字段未在项目中显式设置时，使用当前全局值。点击「保存」只把显式覆盖写入当前工作目录的 `.gymcraft/environment.toml` 和 `.gymcraft/llm.toml`，不会写入实体 UUID。清空字段会删除对应覆盖并恢复全局继承；「跟随全局」会移除所有工作区覆盖并使用当前全局值。顶层未建模字段会保留。
+
+未知或第三方组件参数也按原始 `componentId` 和参数键显示并允许编辑：字符串、数字、布尔值使用对应控件，数组和对象使用 JSON 编辑器。原始命名空间不会被改写，普通保存不会过滤未知项；跟随全局会删除这些工作区覆盖。服务端仍会校验组件是否已装配、参数键和值类型是否受支持，未知或非法项可能导致 reset 失败，插件不会为了让启动成功而静默丢弃它们。
+
+保存使用文件版本检查；如果读取后文件被外部修改，插件会拒绝覆盖并保留当前草稿，需先复制要保留的内容、撤销草稿并刷新，再重新合并。存在未保存草稿时不能刷新；切换或隐藏 Tab 会保留草稿和运行状态，不可见时暂停状态轮询。保存后自动重新检测环境；如果服务地址改变，旧实体会失效，不能用于新地址。工作区配置在下次启动时读取，不会重置正在运行的游戏。
+
+`environment.toml` 支持 SDK 的 `[reset]` 和 `[reset.options.components.*]` 配置，不再需要 `entity_uuid`：
 
 ```toml
 [environment]
 address = "127.0.0.1:50051"
-entity_uuid = "00000000-0000-0000-0000-000000000000"
 
 [reset.options]
 disable_vanilla_ai = true
 ```
-
-**启动会执行一次 reset，恢复环境基线。** 确认目标后，在空闲的 DSH 会话里输入以下命令。
-
-```text
-/gymcraft start 收集木头，取得一块原木后汇报
-```
-
-- `/gymcraft status` 查看实体、步数和回合状态。
-- 模型可以主动结束当前回答。回合仍在进行时，直接发消息即可继续，无需再次启动。
-- `/gymcraft stop` 撤下工具，等待在途动作并释放连接。不会额外 reset。即使回合已经终止，重新启动前也要先 stop。
-- 插件加载、打开历史会话、查询状态均不会连接游戏。连接仅属于启动它的 Agent，进程重启后不会自动恢复。
 
 ## 动作与观测
 
@@ -100,6 +130,7 @@ npm pack
 ```
 
 - `src/llm/` 包含独立的动作声明、DSL 解析、空间校验、渲染和 Jinja2 移植模板，不引用 DSH。扩充命令时同步更新对应测试基准。
-- `src/client.tsx` 提供插件配置页，`src/settings.ts` 合并配置页覆盖和项目文件。
-- `src/index.ts` 接入 DSH 命令和生命周期，`src/game.ts` 管理连接和串行动作，`src/observation.ts` 管理模型可见的临时观测。
+- `src/client.tsx` 提供全局配置页和当前会话的右侧环境 Tab，`src/settings.ts` 合并项目文件和 profile 回退设置。
+- `src/index.ts` 接入 DSH Remote 服务和生命周期，`src/service.ts` 定义面板操作，`src/workspace.ts` 负责带版本检查的 TOML 读写。
+- `src/game.ts` 管理连接和串行动作，`src/observation.ts` 管理模型可见的临时观测。
 - `tests/python-*.json` 保存 Python 端基准。测试比较动作 protobuf 字节和三种渲染文本，并用 DSH Agent Loop 测试套件、脚本模型和本地模拟 gRPC 服务验证会话行为。运行测试无需模型密钥或 Minecraft 服务器。
