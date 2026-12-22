@@ -127,7 +127,7 @@ feedback_fields = ["last_actions", "gymcraft:chat", "gymcraft:health_log"]
 
 ## 本地开发
 
-源代码构建使用相邻的 `../gymcraft-llm` 和 `../withme/src/main/typescript`。先在 SDK 目录执行 `npm ci` 和 `npm run build`，再在公共包目录执行 `npm ci` 和 `npm run build`，最后回到本仓库执行以下命令。公共包锁定 SDK 提交 `9fe0e9feebd156aa1b653d63e01232fe040bbe91` 与协议 v2。
+源代码构建使用相邻的 `../gymcraft-llm/packages/typescript` 和 `../withme/src/main/typescript`。先在 SDK 目录执行 `npm ci` 和 `npm run build`，再在公共包目录执行 `npm ci` 和 `npm run build`，最后回到本仓库执行以下命令。公共包锁定 SDK 提交 `9fe0e9feebd156aa1b653d63e01232fe040bbe91` 与协议 v2。
 
 ```sh
 npm ci

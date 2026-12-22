@@ -75,7 +75,7 @@
     "@types/react": "^19.3.4",
     "esbuild": "^0.27.0",
     "gymcraft": "file:../withme/src/main/typescript",
-    "gymcraft-llm": "file:../gymcraft-llm",
+    "gymcraft-llm": "file:../gymcraft-llm/packages/typescript",
     "react": "^19.2.3",
     "react-test-renderer": "^19.2.3",
     "typescript": "~5.9.3"
