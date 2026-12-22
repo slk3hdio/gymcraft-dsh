@@ -127,7 +127,7 @@ feedback_fields = ["last_actions", "gymcraft:chat", "gymcraft:health_log"]
 
 ## 本地开发
 
-源代码构建使用相邻的 `../gymcraft-llm/packages/typescript` 和 `../withme/src/main/typescript`。先在 SDK 目录执行 `npm ci` 和 `npm run build`，再在公共包目录执行 `npm ci` 和 `npm run build`，最后回到本仓库执行以下命令。公共包锁定 SDK 提交 `9fe0e9feebd156aa1b653d63e01232fe040bbe91` 与协议 v2。
+源代码构建的依赖均来自 npm registry：`gymcraft`（GymCraft TS SDK）与 `gymcraft-llm` 是 devDependencies，无需相邻源码仓库。协议版本 v2。直接执行以下命令：
 
 ```sh
 npm ci
@@ -143,7 +143,7 @@ npm pack
 
 ## 发布
 
-- 推送到 `main` 或提交 PR 时，[CI 工作流](.github/workflows/ci.yml) 会把相邻的 `slk3hdio/gymcraft` 与 `slk3hdio/gymcraft-llm` 检出到 `deps/` 并链接成锁文件期望的同级目录，在 Node.js 24 下构建两个本地依赖后执行 `npm ci` 与 `npm test`。
+- 推送到 `main` 或提交 PR 时，[CI 工作流](.github/workflows/ci.yml) 在 Node.js 24 下执行 `npm ci` 与 `npm test`；依赖全部来自 npm registry，不检出也不构建相邻仓库。
 - 发布时先更新 `package.json` 的 `version` 并提交，再推送同名标签：`git tag v0.1.13 && git push origin v0.1.13`。[Release 工作流](.github/workflows/release.yml) 校验 tag 与 `package.json` 版本一致后重新测试、打包，发布到 npm，并创建附带 `.tgz` 与 `SHA256SUMS.txt` 的 GitHub Release。
 - npm 发布默认使用 OIDC Trusted Publishing，仓库无需长期 token（npmjs.com 已登记仓库 `slk3hdio/gymcraft-dsh`、workflow `release.yml`）；若仓库设置了 `NPM_TOKEN` secret 则优先使用它，仅用于首次引导发布。注意：npmjs.com 上的 Trusted Publisher 必须勾选 **Allow npm publish**（默认只有 `npm stage publish` 权限，直接发布会报 403）；全新包首次发布会先显示 `0.0.0-stage` 占位版本，待 npm 自动校验完成后正式版本才可见。
 
