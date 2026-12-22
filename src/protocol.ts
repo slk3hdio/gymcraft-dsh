@@ -8,9 +8,25 @@ export interface GameStatus {
   available: boolean
   agentReady: boolean
   phase: "unavailable" | "stopped" | "starting" | "running" | "ended"
+  /** Host 当前是否存在可由面板立即停止的活动连接；启动中或已有待处理启停时为 false。 */
+  canStop?: boolean
   text: string
   entityUuid?: string
   steps: number
+  approval?: ApprovalStatus
+}
+
+/** 当前会话面板需要用户明确处理的一次启停授权。 */
+export interface ApprovalStatus {
+  requestId: string
+  operation: "start" | "stop"
+  reason: string
+}
+
+/** 面板按钮提交的授权决定，仅对当前待处理请求生效一次。 */
+export interface ApprovalRequest {
+  requestId: string
+  allowed: boolean
 }
 
 /** 一个可由用户选择的环境，connected 项不能再次启动。 */

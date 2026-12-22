@@ -41,6 +41,10 @@ const spec = {
     "gymcraft/stop": {
       service: "gymcraft", invocation: { kind: "direct" }, parameters: [sessionId()], result: result(),
     },
+    "gymcraft/approve": {
+      service: "gymcraft", invocation: { kind: "direct" },
+      parameters: [sessionId(), parameter("request")], result: result(),
+    },
   },
 } satisfies TypertRemoteSpec
 

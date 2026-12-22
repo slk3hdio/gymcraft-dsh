@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parse, stringify, type TomlTable, type TomlValue } from "smol-toml"
-import type { GymCraftConfig, JsonObject, JsonValue } from "gymcraft"
+import type { GymCraftConfig, JsonObject, JsonValue } from "gymcraft-llm"
 import type { loadLLMConfig } from "./llm/index.js"
 import { canonicalComponentId, validateOverrides, withDefaultOverrides,
   type ComponentOptions, type ComponentValue, type Overrides } from "./options.js"

@@ -1,17 +1,17 @@
 # GymCraft DSH
 
-在 DeepSeek Harness 中用一个原生工具操作已有的 GymCraft 环境。DSH 负责选模型、工具循环和上下文管理。插件沿用宿主的其他工具和权限策略，无需更换模型连接或启动 Python 进程。
+在 DeepSeek Harness 中通过四个管理工具和一个运行期动作工具操作已有的 GymCraft 环境。DSH 负责选模型、工具循环和上下文管理。插件沿用宿主的其他工具和权限策略，无需更换模型连接或启动 Python 进程。
 
 ## 安装
 
 当前适配 DSH `0.3.0-rc.4`，Node.js `^24.22.3 || >=26.13.1`，GymCraft 协议 v2。使用支持侧边栏面板和原生工具的 DSH 配置。按 [DSH 组合包说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/user/develop/basic/publish.zh.md) 使用以下命令安装并启动。请将包路径替换为实际绝对路径，示例使用内置 `web`，也可将两处 `web` 换成现有交互式 profile 的名字。
 
 ```sh
-dsh plugin --profile web add D:/projects/minecraft/gymcraft-dsh/gymcraft-dsh-0.1.7.tgz
+dsh plugin --profile web add D:/projects/minecraft/gymcraft-dsh/gymcraft-dsh-0.1.12.tgz
 dsh --profile web
 ```
 
-安装时 DSH 会在 profile 目录调用 pnpm 下载依赖。包内已编入 GymCraft TypeScript SDK 并带有 Nunjucks 模板，运行时无需相邻的 GymCraft 源码。
+安装时 DSH 会在 profile 目录调用 pnpm 下载依赖。包内已编入 `gymcraft-llm` 公共包、GymCraft TypeScript SDK 和内联 Nunjucks 模板，运行时无需相邻源码仓库。
 
 ## 全局配置
 
@@ -49,7 +49,7 @@ dsh --profile web
 
 具体环境构造器可以覆盖这些初始值，例如 general 的 `nearby_blocks.max_blocks=32`、parkour 为 `64`，iron_mining 和 mining 的 `pickup_reach=2.0`。当前 RPC 不提供组件 options schema 或当前值查询，因此插件以组件类默认值作为内置回退；组件参数跨 reset 持久，未指定的键保持当前值。
 
-界面设置保存在当前 DSH profile，影响该 profile 下的所有项目。启动时按字段依次取本次任务、工作目录下的 TOML 和界面设置，项目文件与组件参数均优先于同名 profile 设置。点击「恢复默认」会填入以上值并清除额外组件设置，但仍需点击「保存」才会生效。保存不会改写项目文件、连接服务器或干扰正在进行的游戏。新设置在下次启动时生效；服务端可能跨 reset 保留组件参数。
+界面设置保存在当前 DSH profile，影响该 profile 下的所有项目。启动时按字段依次取本次任务、工作目录下的 TOML 和界面设置，项目文件与组件参数均优先于同名 profile 设置。点击「恢复默认」会填入以上值并清除额外组件设置，但仍需点击「保存」才会生效；如果已保存的配置本来就是内置默认值，则只提示无需保存。手动改回原值不会显示未保存状态。保存不会改写项目文件、连接服务器或干扰正在进行的游戏。新设置在下次启动时生效；服务端可能跨 reset 保留组件参数。
 
 ## 右侧会话环境面板
 
@@ -63,11 +63,11 @@ dsh --profile web
 
 面板下方显示与全局设置相同的字段。首次读取或某个字段未在项目中显式设置时，使用当前全局值。点击「保存」只把显式覆盖写入当前工作目录的 `.gymcraft/environment.toml` 和 `.gymcraft/llm.toml`，不会写入实体 UUID。清空字段会删除对应覆盖并恢复全局继承；「跟随全局」会移除所有工作区覆盖并使用当前全局值。顶层未建模字段会保留。
 
-未知或第三方组件参数也按原始 `componentId` 和参数键显示并允许编辑：字符串、数字、布尔值使用对应控件，数组和对象使用 JSON 编辑器。原始命名空间不会被改写，普通保存不会过滤未知项；跟随全局会删除这些工作区覆盖。服务端仍会校验组件是否已装配、参数键和值类型是否受支持，未知或非法项可能导致 reset 失败，插件不会为了让启动成功而静默丢弃它们。
+未知或第三方组件参数也按原始 `componentId` 和参数键显示并允许编辑：字符串、数字、布尔值使用对应控件，数组和对象使用 JSON 编辑器。原始命名空间不会被改写，普通保存不会过滤未知项；跟随全局会删除这些工作区覆盖。服务端仍会校验组件是否已装配、参数键和值类型是否受支持，未知或非法项可能导致 reset 失败，插件不会为了让启动成功而静默丢弃它们。JSON 语法无效时原始输入和错误提示会保留，整表保存会被禁用；修正、撤销修改或跟随全局后才能保存。
 
 保存使用文件版本检查；如果读取后文件被外部修改，插件会拒绝覆盖并保留当前草稿，需先复制要保留的内容、撤销草稿并刷新，再重新合并。存在未保存草稿时不能刷新；切换或隐藏 Tab 会保留草稿和运行状态，不可见时暂停状态轮询。保存后自动重新检测环境；如果服务地址改变，旧实体会失效，不能用于新地址。工作区配置在下次启动时读取，不会重置正在运行的游戏。
 
-`environment.toml` 支持 SDK 的 `[reset]` 和 `[reset.options.components.*]` 配置，不再需要 `entity_uuid`：
+`environment.toml` 支持 SDK 的 `[reset]` 和 `[reset.options.components.*]` 配置。模型启动可读取 `environment.entity_uuid`，面板选择与保存仍使用本次选择且不写入该字段：
 
 ```toml
 [environment]
@@ -77,9 +77,15 @@ address = "127.0.0.1:50051"
 disable_vanilla_ai = true
 ```
 
+## 模型管理工具与授权
+
+`gymcraft_list_environments`、`gymcraft_status`、`gymcraft_start` 和 `gymcraft_stop` 从插件加载起可用，停止后仍保留。模型启动时可通过 `entity_uuid` 指定目标，否则读取 `.gymcraft/environment.toml` 的 `environment.entity_uuid`；缺失时先列举再指定，不会自动选择空闲实体。面板保存仍不写入实体字段。
+
+启动与停止分别通过 DSH 用户审批服务申请一次性授权。启动确认展示地址、完整 UUID、任务和 reset 影响；停止确认展示当前实体与步数。GymCraft 审批统一由当前会话面板处理，点击「允许本次」才返回 `allowed-once`；其他自动应答器不能放行。拒绝、取消、超时或审批服务不可用均不产生启停副作用。模型启动直接返回工具结果并沿用当前工具循环，面板启动才提交一次任务。
+
 ## 动作与观测
 
-模型只得到一个新增工具 `gymcraft_execute_action`。其 `actions` 字符串每行一个命令，工具说明根据 Connect 返回的动作空间生成。示例要求环境同时支持跳跃和等待。
+运行期间新增 `gymcraft_execute_action`，终局或停止后撤下，四个管理工具不受影响。其 `actions` 字符串每行一个命令，工具说明根据 Connect 返回的动作空间生成。示例要求环境同时支持跳跃和等待。
 
 ```json
 {"actions":"/timeout 8\n/jump\n/noop"}
@@ -121,7 +127,7 @@ feedback_fields = ["last_actions", "gymcraft:chat", "gymcraft:health_log"]
 
 ## 本地开发
 
-源代码构建使用相邻的 `../withme/src/main/typescript`，需要包含 `loadEnvironmentConfig` 的 SDK。先在该 SDK 目录执行 `npm ci` 和 `npm run build`，再回到本仓库执行以下命令。
+源代码构建使用相邻的 `../gymcraft-llm` 和 `../withme/src/main/typescript`。先在 SDK 目录执行 `npm ci` 和 `npm run build`，再在公共包目录执行 `npm ci` 和 `npm run build`，最后回到本仓库执行以下命令。公共包锁定 SDK 提交 `9fe0e9feebd156aa1b653d63e01232fe040bbe91` 与协议 v2。
 
 ```sh
 npm ci
@@ -129,8 +135,8 @@ npm test
 npm pack
 ```
 
-- `src/llm/` 包含独立的动作声明、DSL 解析、空间校验、渲染和 Jinja2 移植模板，不引用 DSH。扩充命令时同步更新对应测试基准。
-- `src/client.tsx` 提供全局配置页和当前会话的右侧环境 Tab，`src/settings.ts` 合并项目文件和 profile 回退设置。
+- `src/llm/index.ts` 保留旧入口并转发 `gymcraft-llm`；动作声明、DSL、空间校验、渲染和 J2 模板均在公共包维护。
+- `src/client.tsx` 提供全局配置页和当前会话的右侧环境 Tab，`src/settings.ts` 保留 Schemastery 设置架构。
 - `src/index.ts` 接入 DSH Remote 服务和生命周期，`src/service.ts` 定义面板操作，`src/workspace.ts` 负责带版本检查的 TOML 读写。
-- `src/game.ts` 管理连接和串行动作，`src/observation.ts` 管理模型可见的临时观测。
+- `src/game.ts` 包装公共 `SessionController` 并注册管理工具，`src/observation.ts` 管理 DSH notice、折叠投影与异常恢复。
 - `tests/python-*.json` 保存 Python 端基准。测试比较动作 protobuf 字节和三种渲染文本，并用 DSH Agent Loop 测试套件、脚本模型和本地模拟 gRPC 服务验证会话行为。运行测试无需模型密钥或 Minecraft 服务器。

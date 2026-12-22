@@ -1,8 +1,0 @@
-{%- if items|length > 0 %}
-items: total={{ items|length }}
-entity_id item_id count x y z distance
-{%- for item in items %}
-
-{{ item.entityId }} {{ item.item.itemId }} {{ item.item.count }} {{ item.x|number }} {{ item.y|number }} {{ item.z|number }} {{ item.distance|number }}
-{%- endfor %}
-{%- endif %}

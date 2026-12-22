@@ -5,6 +5,8 @@ import React from "react"
 import { act, create } from "react-test-renderer"
 import { Config } from "../dist/index.js"
 
+let pageImports = 0
+
 /** 通过 DSH 浏览器包的公开注册入口载入表单，复用当前 React 实例。 */
 async function settingsPage(form) {
   let registration, Page
@@ -13,7 +15,8 @@ async function settingsPage(form) {
     load(module) { registration = module },
   } }
   try {
-    await import("../dist/client.js")
+    // 每个用例重新执行浏览器包，避免模块缓存复用上一个用例的表单注册。
+    await import("../dist/client.js?case=" + (++pageImports))
   } finally {
     delete globalThis.window
   }
@@ -103,6 +106,8 @@ async function editSettings() {
   const Page = await settingsPage(new HostForm())
   let root
   await act(/** 渲染真实配置表单。 */ () => { root = create(React.createElement(Page)) })
+  /** 按稳定的操作标记查询按钮，避免依赖按钮顺序。 */
+  const button = action => root.root.findByProps({ "data-action": action })
   assert.equal(root.root.findByProps({ name: "address" }).props.value, "localhost:50051")
   assert.equal(root.root.findByProps({ name: "task" }).props.value, "Beat the game.")
   assert.equal(root.root.find(
@@ -114,6 +119,15 @@ async function editSettings() {
   assert.equal(root.root.findByProps({ name: "last_actions" }).props.checked, true)
   assert.doesNotMatch(JSON.stringify(root.toJSON()), /沿用项目配置|custom_feedback|entity_uuid|由服务端决定/)
   assert.equal(root.root.findByType("strong").children.join(""), "全局配置")
+  assert.equal(button("save").props.disabled, true)
+  assert.match(button("save").parent.props.title, /没有需要保存的修改/)
+  assert.match(button("restore").parent.props.title, /当前已是内置默认值/)
+  assert.match(root.root.find(
+    /** 读取原生数值输入上的悬浮说明。 */
+    node => typeof node.type === "string" && node.props.name === "move_to.speed").props.title, /move_to\.speed/)
+  assert.equal(root.root.findAll(node => typeof node.type === "string" && node.type === "button"
+    && String(node.props.className).includes("gc-help")).length, 0)
+  assert.match(root.root.findByProps({ className: "gc-config-title" }).props.title, /全局配置是所有工作区的默认值/)
   /** 编辑普通输入、复选框和数字字段。 */
   async function edit(name, value) {
     await act(/** 发送控件变更。 */ () => {
@@ -128,8 +142,22 @@ async function editSettings() {
       preventDefault() {},
     }))
   }
+  // 配置已是内置默认值时，恢复默认不应制造可保存的假草稿。
+  await act(/** 在默认配置上点击恢复默认。 */ () => button("restore").props.onClick())
+  assert.match(root.root.findByProps({ role: "status" }).children.join(""), /已是内置默认值/)
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "info")
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(button("undo").props.disabled, true)
   await edit("task", "discarded")
-  await act(/** 撤销尚未保存的修改。 */ () => root.root.findAllByType("button")[1].props.onClick())
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "有未保存的修改")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "warn")
+  // 手动改回原值后差异消失，保存保持禁用，不再误报未保存。
+  await edit("task", "Beat the game.")
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "")
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(button("undo").props.disabled, false)
+  await edit("task", "discarded")
+  await act(/** 撤销尚未保存的修改。 */ () => button("undo").props.onClick())
   assert.equal(root.root.findByProps({ name: "task" }).props.value, "Beat the game.")
   await edit("seed", 0)
   await edit("disable_vanilla_ai", false)
@@ -140,6 +168,7 @@ async function editSettings() {
   await edit("max_timeout_seconds", 6)
   await save()
   assert.equal(writes.length, 0)
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "error")
   await edit("max_timeout_seconds", 18)
   await edit("nearby_items.radius", 1.5)
   await save()
@@ -157,8 +186,9 @@ async function editSettings() {
   await edit("gymcraft:health_log", false)
   await save()
   assert.equal(writes.length, 2, root.root.findByProps({ role: "status" }).children.join(""))
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "success")
   assert.deepEqual(writes[1].feedback_fields, [])
-  await act(/** 恢复默认仅修改草稿。 */ () => root.root.findAllByType("button")[0].props.onClick())
+  await act(/** 恢复默认仅修改草稿。 */ () => button("restore").props.onClick())
   assert.equal(writes.length, 2)
   assert.equal(root.root.find(
     /** 原生数值输入将未设置的随机种子显示为空字符串。 */
@@ -166,9 +196,89 @@ async function editSettings() {
   assert.equal(root.root.findByProps({ name: "max_invalid_retries" }).props.value, 3)
   assert.equal(root.root.findByProps({ name: "gymcraft:chat" }).props.checked, true)
   assert.match(root.root.findByProps({ role: "status" }).children.join(""), /默认值/)
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "info")
   await save()
   assert.deepEqual(writes[2], defaults)
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "success")
   await act(/** 卸载测试页面。 */ () => root.unmount())
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
 }
 test("DSH 插件配置页显式保存默认值，并支持编辑、校验和恢复默认", editSettings)
+
+/** 全局页也必须拦截无效 JSON，不能在其他有效修改存在时静默保存旧值。 */
+async function invalidSettingsJson() {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const defaults = Config({}).overrides.get()
+  const initial = {
+    ...defaults,
+    components: { ...defaults.components, "vendor:custom": { config: { mode: "a" } } },
+  }
+  const writes = []
+  class HostForm {
+    snapshot = { status: "ready", value: { overrides: initial }, revision: 7, writable: true }
+    /** 返回当前配置版本。 */
+    getSnapshot() { return this.snapshot }
+    /** 本用例不订阅外部配置变化。 */
+    subscribe() { return () => {} }
+    /** 模拟 Host 校验和写入，成功时递增版本。 */
+    async mutate(ops, revision) {
+      assert.equal(revision, this.snapshot.revision)
+      const value = Config({ overrides: structuredClone(ops[0].value) }).overrides.get()
+      writes.push(value)
+      this.snapshot = { ...this.snapshot, revision: revision + 1, value: { overrides: value } }
+      return true
+    }
+  }
+  const Page = await settingsPage(new HostForm())
+  let root
+  await act(/** 渲染包含自定义 JSON 参数的配置页。 */ () => { root = create(React.createElement(Page)) })
+  /** 按稳定操作标记查询按钮。 */
+  const button = action => root.root.findByProps({ "data-action": action })
+  /** 只查询原生 textarea，避免命中同名 React 包装组件。 */
+  const jsonControl = () => root.root.find(
+    node => typeof node.type === "string" && node.props.name === "vendor:custom.config")
+  /** 输入新的 JSON 文本并等待校验和状态栏更新。 */
+  async function typeJson(text) {
+    await act(/** 提交 JSON 变更。 */ () => { jsonControl().props.onChange({ target: { value: text } }) })
+  }
+
+  await typeJson('{"mode":')
+  const errorId = jsonControl().props["aria-describedby"]
+  assert.equal(jsonControl().props["aria-invalid"], true)
+  assert.ok(errorId)
+  assert.match(root.root.findByProps({ id: errorId }).children.join(""), /JSON 语法错误/)
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(button("undo").props.disabled, false)
+  assert.match(button("save").parent.props.title, /修正无效的 JSON 字段/)
+  assert.equal(button("save").parent.props.tabIndex, 0)
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "有无效的 JSON，请修正后再保存。")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "error")
+  await act(/** 即使绕过按钮直接提交，也必须被校验拦截。 */ () => root.root.findByType("form").props.onSubmit({
+    preventDefault() {},
+  }))
+  assert.equal(writes.length, 0)
+  assert.equal(jsonControl().props.value, '{"mode":')
+
+  await typeJson('{"mode":"b"}')
+  assert.equal(jsonControl().props["aria-invalid"], undefined)
+  assert.equal(root.root.findAllByProps({ id: errorId }).length, 0)
+  assert.equal(button("save").props.disabled, false)
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "有未保存的修改")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "warn")
+  await act(/** 保存修正后的 JSON。 */ () => root.root.findByType("form").props.onSubmit({ preventDefault() {} }))
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].components["vendor:custom"].config, { mode: "b" })
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "success")
+
+  // 撤销会清除尚未进入草稿的无效文本，并重新显示最后保存的有效值。
+  await typeJson('{"mode":')
+  assert.equal(button("save").props.disabled, true)
+  await act(/** 清除无效 JSON 草稿。 */ () => button("undo").props.onClick())
+  assert.deepEqual(JSON.parse(jsonControl().props.value), { mode: "b" })
+  assert.equal(jsonControl().props["aria-invalid"], undefined)
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "")
+  await act(/** 卸载测试页面。 */ () => root.unmount())
+  delete globalThis.IS_REACT_ACT_ENVIRONMENT
+}
+test("全局配置阻止保存无效 JSON 并支持撤销恢复有效值", invalidSettingsJson)

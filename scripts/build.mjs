@@ -1,10 +1,11 @@
 import { build } from "esbuild"
-import { cp, mkdir, readFile } from "node:fs/promises"
+import { mkdir, readFile, rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 
 // 将本地 SDK 和程序一起编译，DSH 服务与运行库由宿主和 npm 负责加载。
 const require = createRequire(import.meta.url)
 const { dependencies, name } = require("../package.json")
+await rm("dist", { recursive: true, force: true })
 await mkdir("dist", { recursive: true })
 await build({
   entryPoints: { index: "src/index.ts", llm: "src/llm/index.ts" },
@@ -17,7 +18,6 @@ await build({
   outdir: "dist",
   external: ["@deepseek-ai/*", ...Object.keys(dependencies)],
 })
-await cp("src/llm/templates", "dist/templates", { recursive: true })
 
 // 浏览器入口由 DSH 的模块加载器调用，共用宿主的 React 和主题。
 const css = JSON.stringify(await readFile("src/client.css", "utf8"))

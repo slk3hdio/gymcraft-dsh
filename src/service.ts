@@ -1,6 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis"
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol"
-import type { EnvironmentList, GameStatus, SaveWorkspaceRequest, StartRequest, WorkspaceSnapshot } from "./protocol.js"
+import type { ApprovalRequest, EnvironmentList, GameStatus, SaveWorkspaceRequest, StartRequest, WorkspaceSnapshot } from "./protocol.js"
 
 /** Host 与 Client 共用的操作实现，启动和停止不经过命令服务。 */
 export interface GymcraftOperations {
@@ -10,6 +10,7 @@ export interface GymcraftOperations {
   saveWorkspace(sessionId: string, request: SaveWorkspaceRequest): WorkspaceSnapshot
   start(sessionId: string, request: StartRequest, signal: AbortSignal): Promise<GameStatus>
   stop(sessionId: string): Promise<GameStatus>
+  approve(sessionId: string, request: ApprovalRequest): GameStatus
 }
 
 /** 将 GymcraftOperations 暴露为当前插件私有的 Typert Remote 命名空间。 */
@@ -60,5 +61,14 @@ export class GymcraftRemoteService extends TypertRemoteService {
   @Remote
   async stop(sessionId: string): Promise<GameStatus> {
     return this.operations.stop(sessionId)
+  }
+
+  /** 仅由当前会话面板的明确按钮完成一次性启停授权。 */
+  @Remote
+  approve(sessionId: string, request: ApprovalRequest): GameStatus {
+    if (!request || typeof request.requestId !== "string" || typeof request.allowed !== "boolean") {
+      throw TypeError("GymCraft 授权请求无效")
+    }
+    return this.operations.approve(sessionId, request)
   }
 }

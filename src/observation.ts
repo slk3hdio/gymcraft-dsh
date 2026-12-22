@@ -1,42 +1,9 @@
 import type { Session, SessionEvent, SessionSeq } from "@deepseek-ai/dsh-session"
 import { boundContextSummary, createMessage, createUserMessage, type UserMessage } from "@deepseek-ai/dsh-llm"
-import type { Action, Observation } from "gymcraft"
-import type { ObservationRenderer } from "./llm/index.js"
+import type { GameFrame } from "gymcraft-llm"
 
 type Position = { turn: number; step: number }
-type Snapshot = {
-  gameStep: number
-  tick: string
-  callId?: string
-  action: string
-  details: string
-  state: string
-  initial?: string
-}
-
-/** 从实际解析出的动作生成短标题，不把游戏聊天、物品名或任意参数写入摘要。 */
-function describeBatch(actions: Action[]): string {
-  const names = []
-  for (const action of actions.slice(0, 2)) {
-    names.push("/" + action.kind.$case.replace(/[A-Z]/g,
-      /** 将协议分支名转换回 DSL 命令名。 */
-      letter => "_" + letter.toLowerCase()))
-  }
-  return names.join(" → ") + (actions.length > 2 ? " 等 " + actions.length + " 项" : "")
-}
-
-/** 为折叠行提取动作状态和角色数值。详细观测仍由原有模板生成。 */
-function describeState({ header, self }: Observation, gameStep: number): string {
-  const parts = []
-  if (gameStep > 0 && header.lastActionStatus) {
-    parts.push(header.lastActionStatus === "COMPLETED" ? "完成" : header.lastActionStatus === "FAILED" ? "失败" : header.lastActionStatus)
-  }
-  if (self) {
-    if (self.maxHealth > 0) parts.push("生命 " + Math.round(self.health * 10) / 10 + "/" + self.maxHealth)
-    parts.push("坐标 " + [Math.floor(self.x), Math.floor(self.y), Math.floor(self.z)].join(", "))
-  }
-  return parts.join(" · ")
-}
+type Snapshot = GameFrame & { gameStep: number; callId?: string }
 
 /** 生成独立的 DSH 通知。聊天显示简短摘要，轨迹可通过正文首行检索对应步和动作。 */
 function notice(frame: Snapshot, position: Position, reused: boolean): UserMessage {
@@ -73,18 +40,13 @@ export class ObservationOverlay {
   private pending?: string
   private shown = false
 
-  /** 绑定会话和渲染器，不跨 Agent 共享状态。 */
-  constructor(private readonly session: Session, private readonly renderer: ObservationRenderer) {}
+  /** 绑定会话，不跨 Agent 共享状态。 */
+  constructor(private readonly session: Session) {}
 
-  /** 保存真实 reset 或 step 的输出，同一次模型响应中的多个工具调用也逐个留档。 */
-  capture(observation: Observation, gameStep: number, actions: Action[] = [], callId?: string): void {
+  /** 保存公共包生成的真实帧，同一次模型响应中的多个工具调用也逐个留档。 */
+  capture(frame: GameFrame, callId?: string): void {
     if (this.latest && !this.shown) this.intermediate.push(this.latest)
-    this.latest = {
-      gameStep, callId, tick: String(observation.header.gameTick),
-      action: describeBatch(actions), details: describeState(observation, gameStep),
-      state: this.renderer.renderState(observation),
-      initial: gameStep === 0 ? this.renderer.renderFull(observation) : undefined,
-    }
+    this.latest = { ...frame, gameStep: frame.step, callId }
     this.shown = false
   }
 
@@ -116,9 +78,9 @@ export class ObservationOverlay {
     }
   }
 
-  /** 成功决策后首帧增量不再重放，取消时仍可重试。 */
-  committed(): void {
-    if (this.latest) this.latest.initial = undefined
+  /** 成功决策后仅确认匹配帧，迟到确认不会消费新首帧。 */
+  committed(frameId: number): void {
+    if (this.latest?.id === frameId) this.latest = { ...this.latest, initial: undefined }
     this.restore()
   }
 

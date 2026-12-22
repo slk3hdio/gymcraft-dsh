@@ -1,5 +1,6 @@
 import {
-  useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement,
+  useCallback, useEffect, useId, useRef, useState, useSyncExternalStore,
+  type FormEvent, type ReactElement, type ReactNode,
 } from "react"
 import {
   canonicalComponentId, componentFields, createDefaultOverrides, feedbackLabels, isComponentValue,
@@ -59,69 +60,155 @@ interface ClientContext {
 const zh = {
   sidebar: "GymCraft 环境",
   title: "GymCraft 环境",
-  subtitle: "为当前会话选择实体、启动环境并管理工作区配置。",
+  subtitle: "选择实体、启动环境，管理当前工作区配置。",
   refresh: "刷新",
   refreshing: "刷新中…",
+  refreshTip: "重新读取环境状态、实体列表和工作区配置。",
+  refreshBlockedTip: "请先保存或撤销工作区修改，再刷新。",
   status: "环境状态",
+  statusLoading: "读取中…",
+  statusUnknown: "状态未知",
   currentTask: "本次任务",
-  taskHint: "留空时使用工作区配置中的默认任务。",
+  taskHint: "留空时使用默认任务",
+  taskDefaultHint: "留空使用默认任务：",
+  taskTip: "本次任务只对这一次启动生效；留空时使用工作区当前的默认任务。",
   entity: "环境实体",
-  entityPlaceholder: "自动检测后选择实体",
+  entityPlaceholder: "选择环境实体",
+  entityTip: "选择要连接的 GymCraft 环境实体；已占用的实体不可选。",
   noEntity: "当前地址未发现可用环境",
+  noEntityTip: "未发现可用环境，请检查外部服务和地址后刷新重试。",
   occupied: "已占用",
   start: "启动并重置",
   starting: "启动中…",
   stop: "停止",
   stopping: "停止中…",
-  startWarning: "启动会执行一次 reset，恢复环境基线。",
+  startNote: "启动会重置游戏进度。",
+  startTip: "启动会连接所选实体并执行一次 reset，将环境恢复到初始状态。",
+  stopTip: "停止当前会话的环境并释放连接，不会额外重置游戏。",
+  stopDisabledTip: "当前没有可停止的环境。",
+  stopPendingTip: "环境正在启动或已有待处理的启停操作，当前不能停止。",
+  runningTip: "环境正在运行，无需重复启动。",
+  busyTip: "正在处理，请稍候。",
   openSession: "请先在 DSH 中打开此会话，才能启动环境。",
+  sessionUnavailable: "当前会话不可用，请重新打开该会话。",
+  selectEntityTip: "请选择要连接的环境实体。",
+  occupiedTip: "所选实体已被占用，请选择其他实体。",
+  endedTip: "回合已结束，先停止环境才能重新启动。",
+  dirtyStartTip: "请先保存或撤销工作区修改，再启动环境。",
+  addressChangedTip: "服务地址已变更，请刷新环境列表。",
+  workspaceUnavailable: "工作区配置不可用，无法启动环境。",
+  statusErrorHint: "环境状态读取失败，请刷新重试。",
+  currentEntity: "当前实体",
   workspaceConfig: "工作区配置",
-  workspaceHint: "仅保存显式覆盖，清空字段可恢复全局继承；跟随全局会移除全部工作区覆盖。",
-  files: "关联配置文件",
+  workspaceHint: "仅保存与全局不同的字段；留空即跟随全局。",
+  workspaceHelp: "每个字段只在此工作区显式修改后写入项目文件。清空一个字段会删除对应覆盖并继承当前全局值；「跟随全局」会移除全部覆盖。保存后下次启动生效。",
+  followGlobalTip: "移除当前工作区的全部覆盖，改用当前全局配置；保存后生效。",
+  defaultsApplied: "已载入当前全局配置，保存后生效。",
+  alreadyGlobal: "当前工作区已使用全局配置，没有需要保存的覆盖。",
+  files: "保存位置",
+  filesTip: "保存时写入的两个工作区配置文件；不会写入实体 UUID。",
   defaults: "跟随全局",
   undo: "撤销修改",
+  undoTip: "放弃未保存的修改，恢复为已保存的设置。",
   save: "保存",
   saving: "保存中…",
-  saved: "已保存到工作区配置文件，下次启动时生效。",
-  unsaved: "有未保存的修改；保存或撤销后才能刷新。",
+  savingTip: "正在保存，请稍候。",
+  saveTip: "保存工作区覆盖；下次启动环境时生效。",
+  saveDisabled: "没有需要保存的修改。",
+  invalidJsonStatus: "有无效的 JSON，请修正后再保存。",
+  invalidJsonSaveTip: "请先修正无效的 JSON 字段。",
+  undoDisabled: "没有可撤销的修改。",
+  saved: "已保存，下次启动环境时生效。",
+  unsaved: "未保存的修改",
   loading: "正在读取工作区配置…",
   steps: "步数",
   detectLoading: "正在自动检测环境…",
   detectError: "环境自动检测失败",
+  serviceUnreachable: "无法连接到 GymCraft 服务，请确认外部游戏进程已启动。",
+  detectFailed: "环境检测失败。请检查服务地址，然后刷新重试。",
+  errorDetails: "查看错误详情",
+  approvalStart: "模型申请启动 GymCraft",
+  approvalStop: "模型申请停止 GymCraft",
+  approvalHint: "请核对本次影响；授权仅对这一次操作有效。",
+  allowOnce: "允许本次",
+  rejectOnce: "拒绝",
 }
 
 const en: Record<keyof typeof zh, string> = {
   sidebar: "GymCraft environment",
   title: "GymCraft environment",
-  subtitle: "Select an entity, start an environment, and manage workspace settings for this Session.",
+  subtitle: "Choose an entity, start the environment, and manage workspace settings.",
   refresh: "Refresh",
   refreshing: "Refreshing…",
+  refreshTip: "Reload the environment status, entity list, and workspace settings.",
+  refreshBlockedTip: "Save or discard your workspace changes before refreshing.",
   status: "Environment status",
+  statusLoading: "Loading…",
+  statusUnknown: "Status unknown",
   currentTask: "Task for this run",
-  taskHint: "Leave blank to use the default task from the workspace settings.",
+  taskHint: "Leave blank to use the default task",
+  taskDefaultHint: "Uses the workspace default when blank: ",
+  taskTip: "Applies only to this run. Leave blank to use the current default task from the workspace settings.",
   entity: "Environment entity",
-  entityPlaceholder: "Select after environment discovery",
+  entityPlaceholder: "Select an environment",
+  entityTip: "Choose the GymCraft environment to connect to. Occupied environments are unavailable.",
   noEntity: "No environments found at this address",
+  noEntityTip: "No environments found. Check the external service and address, then refresh.",
   occupied: "Occupied",
   start: "Start and reset",
   starting: "Starting…",
   stop: "Stop",
   stopping: "Stopping…",
-  startWarning: "Starting performs one reset and restores the environment baseline.",
+  startNote: "Starting resets game progress.",
+  startTip: "Connecting to the selected entity performs one reset and restores the environment to its initial state.",
+  stopTip: "Stop the environment for this Session and release the connection without another reset.",
+  stopDisabledTip: "There is no environment to stop.",
+  stopPendingTip: "The environment is starting or another start/stop is pending, so it cannot be stopped right now.",
+  runningTip: "The environment is already running.",
+  busyTip: "An operation is in progress. Please wait.",
   openSession: "Open this Session in DSH before starting the environment.",
+  sessionUnavailable: "This Session is unavailable. Reopen it to continue.",
+  selectEntityTip: "Select an environment entity to connect to.",
+  occupiedTip: "The selected entity is occupied. Choose another one.",
+  endedTip: "The episode has ended. Stop the environment before starting it again.",
+  dirtyStartTip: "Save or discard your workspace changes before starting the environment.",
+  addressChangedTip: "The service address changed. Refresh the environment list.",
+  workspaceUnavailable: "Workspace settings are unavailable. The environment cannot start.",
+  statusErrorHint: "Could not read the environment status. Refresh to retry.",
+  currentEntity: "Current entity",
   workspaceConfig: "Workspace settings",
-  workspaceHint: "Only explicit overrides are saved. Clear a field to inherit globally, or follow the current global settings.",
-  files: "Linked configuration files",
+  workspaceHint: "Only fields that differ from the global settings are saved. Leave a field blank to inherit it.",
+  workspaceHelp: "Only fields changed explicitly in this workspace are written to its project files. Clearing a field removes its override and inherits the current global value; Follow global removes every override. Changes apply to the next start.",
+  followGlobalTip: "Remove every workspace override and use the current global settings; save to apply.",
+  defaultsApplied: "Current global settings loaded. Save to apply.",
+  alreadyGlobal: "This workspace already uses the global settings. Nothing needs to be saved.",
+  files: "Saved to",
+  filesTip: "The two workspace configuration files written on save. The entity UUID is never written.",
   defaults: "Follow global",
   undo: "Discard changes",
+  undoTip: "Discard unsaved changes and restore the saved settings.",
   save: "Save",
   saving: "Saving…",
-  saved: "Saved to the workspace configuration files; applies to the next start.",
-  unsaved: "Save or discard your changes before refreshing.",
+  savingTip: "Saving. Please wait.",
+  saveTip: "Save workspace overrides; they apply the next time the environment starts.",
+  saveDisabled: "There are no changes to save.",
+  invalidJsonStatus: "Fix invalid JSON before saving.",
+  invalidJsonSaveTip: "Fix the invalid JSON fields first.",
+  undoDisabled: "There are no changes to discard.",
+  saved: "Saved. Applies the next time the environment starts.",
+  unsaved: "Unsaved changes",
   loading: "Loading workspace settings…",
   steps: "Steps",
   detectLoading: "Discovering environments…",
   detectError: "Environment discovery failed",
+  serviceUnreachable: "Unable to reach the GymCraft service. Make sure the external game process is running.",
+  detectFailed: "Environment discovery failed. Check the service address, then refresh.",
+  errorDetails: "View error details",
+  approvalStart: "The model requested a GymCraft start",
+  approvalStop: "The model requested a GymCraft stop",
+  approvalHint: "Review the impact. This approval applies only to this operation.",
+  allowOnce: "Allow once",
+  rejectOnce: "Reject",
 }
 
 /** 调用指定 Remote 操作，并把协议错误转换为界面可展示的异常。 */
@@ -144,22 +231,106 @@ function useConfigForm(form: ConfigForm): Snapshot {
   return useSyncExternalStore(subscribe, getSnapshot)
 }
 
-/** 布尔设置直接显示当前值，不再提供三态继承选项。 */
-function Toggle({ name, label, value, change }: {
-  name: string; label: string; value?: boolean; change: (value: boolean) => void
-}) {
-  return <label className="gc-check"><input type="checkbox" name={name} checked={value ?? false}
-    onChange={/** 保存明确的开启或关闭状态。 */ event => change(event.target.checked)} />{label}</label>
+/** 统一的线性图标外框，尺寸与颜色跟随相邻文字和当前主题。 */
+function Glyph({ size = 16, children }: { size?: number; children: ReactNode }) {
+  return <svg className="gc-glyph" width={size} height={size} viewBox="0 0 20 20" fill="none"
+    stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
+    aria-hidden="true">{children}</svg>
 }
 
-/** 统一数值输入；可选字段可留空，保存时补齐具有内置默认值的字段。 */
-function Numeric({ name, label, value, change, min, max, decimal, hint }: {
-  name: string; label: string; value?: number; min?: number; max?: number; decimal?: boolean; hint?: string
-  change: (value?: number) => void
+/** 刷新图标；忙碌时由外层样式负责旋转。 */
+function RefreshIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M16.2 7.4A6.5 6.5 0 1 0 16.5 12" /><path d="M16.2 3.7v3.8h-3.8" /></Glyph>
+}
+
+/** 启动按钮图标。 */
+function PlayIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M7 4.9 15 10l-8 5.1V4.9Z" fill="currentColor" stroke="none" /></Glyph>
+}
+
+/** 停止按钮图标。 */
+function StopIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor" stroke="none" /></Glyph>
+}
+
+/** 恢复默认与撤销操作共用的回退箭头。 */
+function ResetIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M4.2 7.6A6.2 6.2 0 1 1 5.4 13.8" /><path d="M3.8 3.6v4.2h4.2" /></Glyph>
+}
+
+/** 撤销修改的向左弯箭头。 */
+function UndoIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M7.5 5 4 8.5 7.5 12" /><path d="M4.5 8.5h6a4.5 4.5 0 0 1 0 9H8" /></Glyph>
+}
+
+/** 保存成功语义的对勾。 */
+function CheckIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="m4.5 10.4 3.4 3.3 7.6-7.6" /></Glyph>
+}
+
+/** 动作与观测分组图标。 */
+function EyeIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M2.5 10s2.8-4.7 7.5-4.7 7.5 4.7 7.5 4.7-2.8 4.7-7.5 4.7S2.5 10 2.5 10Z" />
+    <circle cx="10" cy="10" r="2.2" /></Glyph>
+}
+
+/** 组件参数分组图标。 */
+function SlidersIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M4 6h7M15 6h1M4 14h1M9 14h7" /><circle cx="13" cy="6" r="2" />
+    <circle cx="7" cy="14" r="2" /></Glyph>
+}
+
+/** 配置文件入口图标。 */
+function FolderIcon({ size }: { size?: number }) {
+  return <Glyph size={size}><path d="M3 6.4c0-.9.7-1.6 1.6-1.6h3.1l1.7 1.8h6c.9 0 1.6.7 1.6 1.6v5.8c0 .9-.7 1.6-1.6 1.6H4.6c-.9 0-1.6-.7-1.6-1.6V6.4Z" /></Glyph>
+}
+
+/** 为按钮外壳提供悬浮提示；禁用按钮的说明外壳可聚焦，供键盘用户读取原因。 */
+function Tip({ tip, children, disabled = false }: { tip: string; children: ReactNode; disabled?: boolean }) {
+  return <span className={"gc-button-tip" + (disabled ? " gc-button-tip-disabled" : "")} title={tip}
+    data-tip={tip} tabIndex={disabled ? 0 : undefined} aria-label={disabled ? tip : undefined}>{children}</span>
+}
+
+/** 判断底层异常是否属于服务不可达，以便界面只显示简洁摘要。 */
+function connectionProblem(raw: string): boolean {
+  return /ECONNREFUSED|UNAVAILABLE|No connection established|connection refused/i.test(raw)
+}
+
+/** 错误横幅：主文案可直接理解，底层技术细节可以展开和复制。 */
+function ProblemNotice({ text, detail, label }: { text: string; detail?: string; label: string }) {
+  return <div className="gc-banner gc-banner-error" role="alert">
+    <div className="gc-banner-body"><p>{text}</p>
+      {detail && detail !== text && <details className="gc-problem-details">
+        <summary>{label}</summary><code>{detail}</code></details>}
+    </div>
+  </div>
+}
+
+/** 布尔设置使用开关控件，直接展示当前状态并支持悬浮说明。 */
+function Toggle({ name, label, value, change, tip }: {
+  name: string; label: string; value?: boolean; change: (value: boolean) => void; tip?: string
 }) {
-  return <label>{label}
+  const checked = value ?? false
+  const tooltip = tip ?? label
+  return <label className="gc-toggle" title={tooltip}>
+    <span className="gc-field-label">{label}</span>
+    <span className="gc-toggle-control">
+      <span className="gc-toggle-state" aria-hidden="true">{checked ? "开启" : "关闭"}</span>
+      <input type="checkbox" role="switch" name={name} checked={checked} title={tooltip}
+        onChange={/** 保存明确的开启或关闭状态。 */ event => change(event.target.checked)} />
+    </span>
+  </label>
+}
+
+/** 统一数值输入；占位文案说明留空后的继承结果，提示解释取值含义。 */
+function Numeric({ name, label, value, change, min, max, decimal, placeholder, tip }: {
+  name: string; label: string; value?: number; min?: number; max?: number; decimal?: boolean
+  placeholder?: string; tip?: string; change: (value?: number) => void
+}) {
+  const tooltip = tip ?? label
+  return <label title={tooltip}><span className="gc-field-label">{label}</span>
     <input name={name} type="number" value={value ?? ""} min={min} max={max}
-      step={decimal ? "any" : 1} placeholder={hint} onChange={
+      step={decimal ? "any" : 1} placeholder={placeholder} title={tooltip} onChange={
         /** 空字符串不能被转换为 0。 */
         event => change(event.target.value === "" ? undefined : event.target.valueAsNumber)
       } />
@@ -170,24 +341,38 @@ function Numeric({ name, label, value, change, min, max, decimal, hint }: {
 function TextOption({ name, value, change }: {
   name: string; value: string; change: (value?: string) => void
 }) {
-  return <label>{name}<span className="gc-text-option">
-    <input name={name} value={value} onChange={event => change(event.target.value)} />
-    <button type="button" aria-label={"清除 " + name + " 的覆盖"} onClick={() => change(undefined)}>清除</button>
+  const tip = "自定义文本参数 " + name + "；清除后保存时会移除这个键。"
+  return <label title={tip}><span className="gc-field-label">{name}</span><span className="gc-text-option">
+    <input name={name} value={value} title={tip} onChange={event => change(event.target.value)} />
+    <button type="button" className="gc-btn gc-btn-quiet gc-btn-compact"
+      aria-label={"清除 " + name + " 的覆盖"} title="清除此参数值；保存后不再写入这个键。"
+      onClick={() => change(undefined)}>清除</button>
   </span></label>
 }
 
-/** 编辑数组或对象类型的自定义组件参数，非法 JSON 在离焦时回退到最后的有效值。 */
-function JsonOption({ name, value, change }: {
+/** 编辑数组或对象的自定义组件参数；非法输入保持可见并通知表单阻止保存。 */
+function JsonOption({ name, value, change, invalidChanged }: {
   name: string; value: ComponentValue; change: (value: ComponentValue) => void
+  invalidChanged?: (name: string, invalid: boolean) => void
 }) {
+  const errorId = useId()
   const [text, setText] = useState(() => JSON.stringify(value, null, 2))
   const [error, setError] = useState("")
-  const [focused, setFocused] = useState(false)
+  const accepted = useRef(JSON.stringify(value))
   useEffect(() => {
-    if (!focused) setText(JSON.stringify(value, null, 2))
-  }, [value, focused])
-  return <label>{name}<textarea name={name} rows={4} value={text}
-    onFocus={() => setFocused(true)}
+    const incoming = JSON.stringify(value)
+    if (incoming === accepted.current) return
+    accepted.current = incoming
+    setText(JSON.stringify(value, null, 2))
+    setError("")
+  }, [value])
+  useEffect(() => {
+    invalidChanged?.(name, Boolean(error))
+    return () => { invalidChanged?.(name, false) }
+  }, [error, invalidChanged, name])
+  const tip = "自定义 JSON 参数 " + name + "；请输入数组或对象，不能包含 null。"
+  return <label title={tip}><span className="gc-field-label">{name}</span><textarea name={name} rows={4} value={text}
+    title={tip} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}
     onChange={event => {
       const next = event.target.value
       setText(next)
@@ -196,20 +381,16 @@ function JsonOption({ name, value, change }: {
         if (typeof parsed !== "object" || parsed === null || !isComponentValue(parsed)) {
           throw Error("必须是有效的 JSON 数组或对象，且不能包含 null")
         }
+        accepted.current = JSON.stringify(parsed)
         change(parsed)
         setError("")
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
-      }
-    }}
-    onBlur={() => {
-      setFocused(false)
-      if (error) {
-        setText(JSON.stringify(value, null, 2))
-        setError("")
+        setError(reason instanceof SyntaxError
+          ? "JSON 语法错误，请检查括号、引号和逗号。"
+          : reason instanceof Error ? reason.message : String(reason))
       }
     }} />
-    {error && <span className="gc-error">{error}</span>}</label>
+    {error && <span id={errorId} className="gc-field-error" role="alert">{error}</span>}</label>
 }
 
 /** 用原始字段名映射表单值，清空单项不会将 undefined 写入配置。 */
@@ -221,8 +402,9 @@ function assign<T extends object, K extends keyof T>(current: T, key: K, value: 
 }
 
 /** 全局与工作区共用的字段组；实体 UUID 不属于配置，改由启动卡片选择。 */
-function OverrideFields({ value, disabled, change }: {
-  value: Overrides; disabled: boolean; change: (next: Overrides) => void
+function OverrideFields({ value, disabled, change, inherited, resetToken, invalidChanged }: {
+  value: Overrides; disabled: boolean; change: (next: Overrides) => void; inherited?: Overrides
+  resetToken: number; invalidChanged?: (name: string, invalid: boolean) => void
 }) {
   /** 绑定普通配置字段的输入回调。 */
   function field<K extends keyof Overrides>(key: K) {
@@ -244,124 +426,229 @@ function OverrideFields({ value, disabled, change }: {
     }
   }
 
+  /** 生成数值字段的占位：工作区显示当前全局值，全局页显示内置回退。 */
+  function placeholder(key: keyof Overrides, fallback: string, builtIn: string): string {
+    if (!inherited) return builtIn
+    const current = inherited[key]
+    return "跟随全局 · " + (current === undefined || current === "" ? fallback : String(current))
+  }
+
+  /** 生成组件数值的占位或内置默认值，为空时使用易读的兜底说明。 */
+  function componentPlaceholder(id: string, key: string, builtIn: string): string | undefined {
+    if (!inherited) return builtIn
+    const current = inherited.components?.[id]?.[key]
+    return "跟随全局 · " + (typeof current === "number" ? current : "默认")
+  }
+
   const fields = value.feedback_fields
+  const builtIn = createDefaultOverrides()
   const custom = Object.entries(value.components ?? {}).flatMap(([componentId, options]) =>
     Object.entries(options).filter(([key]) => {
       const id = canonicalComponentId(componentId)
       return !componentFields.some(([knownId, knownKey]) => knownId === id && knownKey === key)
     }).map(([key, current]) => ({ componentId, key, current })))
   custom.sort((left, right) => (left.componentId + "." + left.key).localeCompare(right.componentId + "." + right.key))
+  const addressTip = inherited ? "工作区服务地址；留空时使用当前全局地址。" : "所有工作区默认连接的 GymCraft 服务地址。"
+  const taskTip = inherited ? "工作区默认任务；留空时使用当前全局任务。" : "所有工作区默认使用的任务。"
+  const feedbackTip = "勾选的字段会随每次工具调用写入历史；未勾选的字段只出现在最新观测中。全部取消会保存为空列表。"
 
   // 内置字段使用友好标签，自定义字段始终显示原始组件 ID 和参数键。
   return <fieldset disabled={disabled}>
-    <div className="gc-grid">
-      <label>服务地址<input name="address" placeholder="localhost:50051" value={value.address ?? ""}
-        onChange={/** 编辑连接地址。 */ event => field("address")(event.target.value)} /></label>
+    <div className="gc-grid gc-grid-top">
+      <label title={addressTip}><span className="gc-field-label">服务地址</span>
+        <input name="address" placeholder={inherited ? "跟随全局 · " + (inherited.address || "未设置") : "localhost:50051"}
+          value={value.address ?? ""} title={addressTip} spellCheck={false}
+          onChange={/** 编辑连接地址。 */ event => field("address")(event.target.value)} /></label>
+      <label title={taskTip}><span className="gc-field-label">默认任务</span>
+        <textarea name="task" rows={3} value={value.task ?? ""}
+          placeholder={inherited ? "跟随全局 · " + (inherited.task || "未设置") : "未设置"} title={taskTip}
+          onChange={/** 更新默认任务。 */ event => field("task")(event.target.value)} /></label>
     </div>
-    <label>默认任务<textarea name="task" rows={3} value={value.task ?? ""} placeholder="本次任务留空时使用"
-      onChange={/** 更新默认任务。 */ event => field("task")(event.target.value)} /></label>
 
     <details>
-      <summary>环境重置</summary>
-      <p>随机种子留空时随机；回合步数上限仅对支持该选项的任务环境生效。</p>
-      <div className="gc-grid">
-        <Numeric name="seed" label="随机种子" min={-2147483648} hint="不指定（随机）"
+      <summary title="随机种子、原版 AI、动作与回合上限等环境重置参数。"> <ResetIcon />
+        <span>环境重置</span></summary>
+      <div className="gc-details-body"><div className="gc-grid gc-grid-pairs">
+        <Numeric name="seed" label="随机种子" min={-2147483648}
+          placeholder={placeholder("seed", "随机", "不指定（随机）")}
+          tip="随机种子；留空时由服务端随机生成，0 也是有效种子。"
           value={value.seed} change={field("seed")} />
-        <Toggle name="disable_vanilla_ai" label="禁用原版 AI" value={value.disable_vanilla_ai} change={field("disable_vanilla_ai")} />
-        <Numeric name="max_actions_per_step" label="每步动作上限" min={-2147483648} hint="0 表示不限"
+        <Toggle name="disable_vanilla_ai" label="禁用原版 AI" value={value.disable_vanilla_ai}
+          tip="开启后禁用 Minecraft 原版生物 AI。" change={field("disable_vanilla_ai")} />
+        <Numeric name="max_actions_per_step" label="每步动作上限" min={-2147483648}
+          placeholder={placeholder("max_actions_per_step", "默认", "9")}
+          tip="一次模型调用最多执行的动作数；0 或负数表示不限制。"
           value={value.max_actions_per_step} change={field("max_actions_per_step")} />
-        <Numeric name="max_steps" label="回合步数上限" min={1} value={value.max_steps} change={field("max_steps")} />
-      </div>
+        <Numeric name="max_steps" label="回合步数上限" min={1}
+          placeholder={placeholder("max_steps", "环境默认", "使用环境默认值")}
+          tip="仅部分任务环境支持。留空时由具体环境决定默认值，不同环境可能不同。"
+          value={value.max_steps} change={field("max_steps")} />
+      </div></div>
     </details>
     <details>
-      <summary>动作与观测</summary>
-      <div className="gc-grid">
-        <Numeric name="default_timeout_seconds" label="默认超时（秒）" min={0} decimal hint="10"
+      <summary title="超时、重试、观测精度及工具历史反馈字段。"><EyeIcon /><span>动作与观测</span></summary>
+      <div className="gc-details-body"><div className="gc-grid gc-grid-pairs">
+        <Numeric name="default_timeout_seconds" label="默认超时（秒）" min={0} decimal
+          placeholder={placeholder("default_timeout_seconds", "默认", "10")}
+          tip="单次动作批次未指定超时时使用的秒数。"
           value={value.default_timeout_seconds} change={field("default_timeout_seconds")} />
-        <Numeric name="max_timeout_seconds" label="最长超时（秒）" min={0} decimal hint="60"
+        <Numeric name="max_timeout_seconds" label="最长超时（秒）" min={0} decimal
+          placeholder={placeholder("max_timeout_seconds", "默认", "60")}
+          tip="一次动作批次允许指定的最长超时秒数。"
           value={value.max_timeout_seconds} change={field("max_timeout_seconds")} />
-        <Numeric name="max_invalid_retries" label="非法动作重试次数" min={0} hint="3"
+        <Numeric name="max_invalid_retries" label="非法动作重试次数" min={0}
+          placeholder={placeholder("max_invalid_retries", "默认", "3")}
+          tip="模型输出非法动作时允许重试的次数。"
           value={value.max_invalid_retries} change={field("max_invalid_retries")} />
-        <Numeric name="float_precision" label="观测小数位数" min={0} max={100} hint="2"
+        <Numeric name="float_precision" label="观测小数位数" min={0} max={100}
+          placeholder={placeholder("float_precision", "默认", "2")}
+          tip="观测数值保留的小数位数。"
           value={value.float_precision} change={field("float_precision")} />
       </div>
-      <p>勾选的字段进入工具结果，其余字段仅随最新观测发送；取消全部勾选表示不在工具历史保留这些字段。</p>
-      <div className="gc-checks">{Object.entries(feedbackLabels).map(
-        /** 逐个设置观测字段的反馈位置。 */
-        ([id, label]) => <label key={id} className="gc-check">
-          <input type="checkbox" name={id} checked={fields?.includes(id) ?? false}
-            onChange={/** 取消全部选项时保留明确的空数组。 */ event =>
-              field("feedback_fields")(event.target.checked ? [...fields ?? [], id] : (fields ?? []).filter(
-                /** 移除当前字段。 */
-                key => key !== id))} />{label}
-        </label>)}</div>
+      <div className="gc-feedback">
+        <div className="gc-group-label" title={feedbackTip}><span>工具历史保留的反馈</span></div>
+        <div className="gc-checks">{Object.entries(feedbackLabels).map(
+          /** 逐个设置观测字段的反馈位置。 */
+          ([id, label]) => <label key={id} className="gc-check" title={label + "：" + feedbackTip}>
+            <input type="checkbox" name={id} checked={fields?.includes(id) ?? false}
+              onChange={/** 取消全部选项时保留明确的空数组。 */ event =>
+                field("feedback_fields")(event.target.checked ? [...fields ?? [], id] : (fields ?? []).filter(
+                  /** 移除当前字段。 */
+                  key => key !== id))} />{label}
+          </label>)}</div>
+      </div></div>
     </details>
 
     <details>
-      <summary>组件参数</summary>
-      <p>已填入服务端组件默认值。恢复默认会清除额外组件设置；服务端可能跨重置保留参数。</p>
-      <div className="gc-grid">{componentFields.map(
+      <summary title="服务端组件参数。内置默认值来自组件类；重置时，未指定的参数可能沿用上一次的值。"><SlidersIcon />
+        <span>组件参数</span></summary>
+      <div className="gc-details-body"><div className="gc-grid gc-grid-components">{componentFields.map(
         /** 按组件参数类型显示正数、整数或布尔值。 */
         ([id, key, label, type]) => {
           const name = id + "." + key
           const current = value.components?.[id]?.[key]
+          const fallback = (builtIn.components as Record<string, Record<string, ComponentValue>>)[id]?.[key]
+          const tip = name + " · " + label + "。" + (type === "boolean" ? "布尔开关。"
+            : type === "integer" ? "正整数。" : "大于 0 的数值。")
           return type === "boolean"
-            ? <Toggle key={name} name={name} label={label} value={current as boolean | undefined} change={component(id, key)} />
+            ? <Toggle key={name} name={name} label={label} value={current as boolean | undefined} tip={tip}
+                change={component(id, key)} />
             : <Numeric key={name} name={name} label={label} value={current as number | undefined}
-                decimal={type === "number"} min={type === "number" ? 0 : 1}
+                decimal={type === "number"} min={type === "number" ? 0 : 1} tip={tip}
+                placeholder={componentPlaceholder(id, key, typeof fallback === "number" ? String(fallback) : "默认")}
                 max={type === "integer" ? 2147483647 : undefined} change={component(id, key)} />
         })}</div>
-      {custom.length > 0 && <section className="gc-custom-options"><h4>自定义组件参数</h4>
+      {custom.length > 0 && <section className="gc-custom-options">
+        <h4 title="保留配置文件里的原始组件 ID 与参数键。普通保存不会过滤；服务端仍会校验组件和值是否受支持。">
+          <span>自定义组件参数</span></h4>
         <div className="gc-grid">{custom.map(({ componentId, key, current }) => {
           const name = componentId + "." + key
           if (typeof current === "string") {
             return <TextOption key={name} name={name} value={current} change={component(componentId, key, true)} />
           }
           if (typeof current === "number") {
-            return <Numeric key={name} name={name} label={name} value={current} decimal change={component(componentId, key)} />
+            return <Numeric key={name} name={name} label={name} value={current} decimal
+              tip={name + " · 自定义数值参数；留空会移除这个键。"} change={component(componentId, key)} />
           }
           if (typeof current === "boolean") {
-            return <Toggle key={name} name={name} label={name} value={current} change={component(componentId, key)} />
+            return <Toggle key={name} name={name} label={name} value={current}
+              tip={name + " · 自定义布尔参数。"} change={component(componentId, key)} />
           }
-          return <JsonOption key={name} name={name} value={current} change={component(componentId, key)} />
+          return <JsonOption key={name + ":" + resetToken} name={name} value={current}
+            change={component(componentId, key)} invalidChanged={invalidChanged} />
         })}</div></section>}
+      </div>
     </details>
   </fieldset>
 }
+
+type Notice = { text: string; tone: "info" | "success" | "warn" | "error" }
+type UiProblem = { text: string; detail?: string }
 
 /** 把全局配置草稿绑定到开始编辑时的版本，保存冲突时保留草稿。 */
 function Settings({ form }: { form: ConfigForm }) {
   const source = useConfigForm(form)
   const [draft, setDraft] = useState<{ value: Overrides; revision?: number }>()
-  const [message, setMessage] = useState("")
+  const [message, setMessage] = useState<Notice>()
   const [saving, setSaving] = useState(false)
+  const [invalidJson, setInvalidJson] = useState<ReadonlySet<string>>(() => new Set())
+  const [resetToken, setResetToken] = useState(0)
   const pending = useRef(false)
-  const value = draft?.value ?? withDefaultOverrides(source.value?.overrides)
+  const defaults = createDefaultOverrides()
+  const baseline = withDefaultOverrides(source.value?.overrides)
+  const value = draft?.value ?? baseline
+  const dirty = Boolean(draft) && !sameValue(withDefaultOverrides(draft!.value), baseline)
+  const hasInvalidJson = invalidJson.size > 0
+  const baselineIsDefault = sameValue(baseline, defaults)
+  const readonlyTip = "当前配置为只读，无法修改。"
+  const busyTip = "正在保存，请稍候。"
+  const globalHelp = "全局配置是所有工作区的默认值。实体 UUID 在会话的 GymCraft 面板选择，不写入全局配置；保存不会修改项目文件或重置游戏。"
+
+  /** 记录自定义 JSON 字段的校验状态，任一字段无效时阻止整表保存。 */
+  const invalidChanged = useCallback((name: string, invalid: boolean) => {
+    setInvalidJson(current => {
+      if (current.has(name) === invalid) return current
+      const next = new Set(current)
+      if (invalid) next.add(name)
+      else next.delete(name)
+      return next
+    })
+  }, [])
 
   /** 编辑当前分区，保留用户首次输入时的版本号。 */
   function edit(next: Overrides) {
     setDraft({ value: next, revision: draft?.revision ?? source.revision })
-    setMessage("")
+    setMessage(undefined)
+  }
+
+  /** 丢弃当前草稿，并重新挂载自定义 JSON 编辑器以清除其本地错误状态。 */
+  function discard() {
+    setDraft(undefined)
+    setMessage(undefined)
+    setInvalidJson(new Set())
+    setResetToken(token => token + 1)
+  }
+
+  /** 恢复内置默认值；已为默认值时只清除草稿并说明无需保存。 */
+  function restore() {
+    setInvalidJson(new Set())
+    setResetToken(token => token + 1)
+    if (baselineIsDefault) {
+      setDraft(undefined)
+      setMessage({ text: "当前已是内置默认值，无需保存。", tone: "info" })
+      return
+    }
+    setDraft({ value: createDefaultOverrides(), revision: source.revision })
+    setMessage({ text: "已填入默认值，点击保存后生效。", tone: "info" })
   }
 
   /** 将全页设置一次性提交给当前 profile，作为工作区配置的回退值。 */
   async function save(event: FormEvent) {
     event.preventDefault()
+    if (hasInvalidJson) {
+      setMessage({ text: "有无效的 JSON，请修正后再保存。", tone: "error" })
+      return
+    }
     if (!draft || draft.revision === undefined || !source.writable || pending.current) return
     try {
       const next = withDefaultOverrides(draft.value)
+      if (sameValue(next, baseline)) {
+        setDraft(undefined)
+        setMessage({ text: "当前内容与已保存配置一致，无需保存。", tone: "info" })
+        return
+      }
       validateOverrides(next)
       pending.current = true
       setSaving(true)
       const ok = await form.mutate([{ op: "set", path: ["overrides"], value: next }], draft.revision)
       if (!ok) {
-        setMessage("未保存。请检查配置，或撤销修改后重新读取最新版本。")
+        setMessage({ text: "未保存。请检查配置，或撤销修改后重新读取最新版本。", tone: "error" })
         return
       }
       setDraft(undefined)
-      setMessage("已保存，下次启动游戏时生效。")
+      setMessage({ text: "已保存，下次启动游戏时生效。", tone: "success" })
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "无法保存，请重试。")
+      setMessage({ text: error instanceof Error ? error.message : "无法保存，请重试。", tone: "error" })
     } finally {
       pending.current = false
       setSaving(false)
@@ -369,25 +656,42 @@ function Settings({ form }: { form: ConfigForm }) {
   }
 
   if (source.status !== "ready") {
-    return <p>{source.status === "loading" ? "正在读取 GymCraft 配置…" : "当前连接无法读取 GymCraft 配置。"}</p>
+    return <div className="gymcraft-config"><div className="gc-state">
+      <span className={"gc-state-mark" + (source.status === "loading" ? " gc-pulse" : "")} aria-hidden="true" />
+      <span>{source.status === "loading" ? "正在读取 GymCraft 配置…" : "当前连接无法读取 GymCraft 配置。"}</span>
+    </div></div>
   }
   const disabled = !source.writable || source.revision === undefined || saving
+  const statusText = hasInvalidJson ? "有无效的 JSON，请修正后再保存。"
+    : message?.text ?? (!source.writable ? "当前配置为只读" : dirty ? "有未保存的修改" : "")
+  const statusTone = hasInvalidJson ? "error" : message?.tone ?? (!source.writable ? "info" : "warn")
+  const restoreTip = saving ? busyTip : disabled ? readonlyTip
+    : baselineIsDefault ? "当前已是内置默认值；点击可清除当前草稿。" : "填入内置全局默认值；点击保存后生效。"
+  const undoTip = saving ? busyTip : draft || hasInvalidJson ? "放弃尚未保存的修改。" : "没有可撤销的修改。"
+  const saveTip = saving ? busyTip : hasInvalidJson ? "请先修正无效的 JSON 字段。"
+    : !draft ? "没有需要保存的修改。" : !dirty ? "当前内容与已保存的配置一致，无需保存。"
+      : disabled ? readonlyTip : "保存全局默认值；下次启动游戏时生效。"
+  const saveDisabled = !dirty || disabled || hasInvalidJson
+  const undoDisabled = (!draft && !hasInvalidJson) || saving
   return <form className="gymcraft-config" onSubmit={save}>
-    <header><strong>全局配置</strong>
-      <p>用于所有工作区的回退值。实体在 GymCraft 侧边栏按工作区选择；保存不会修改项目文件或重置游戏。</p>
+    <header className="gc-config-header">
+      <span className="gc-config-mark"><PanelIcon size={21} /></span>
+      <div className="gc-config-heading">
+        <div className="gc-config-title" title={globalHelp}><strong>全局配置</strong></div>
+        <p>所有工作区共享的默认值；保存后下次启动生效。</p>
+      </div>
     </header>
-    <OverrideFields value={value} disabled={disabled} change={edit} />
+    <OverrideFields value={value} disabled={disabled} change={edit} resetToken={resetToken}
+      invalidChanged={invalidChanged} />
     <footer>
-      <button type="button" disabled={disabled} onClick={/** 填入内置默认值，等待显式保存。 */ () => {
-        edit(createDefaultOverrides())
-        setMessage("已填入默认值，点击保存后生效。")
-      }}>恢复默认</button>
-      <span role="status">{source.writable ? message : "当前配置为只读"}</span>
-      <button type="button" disabled={!draft || saving} onClick={/** 放弃草稿。 */ () => {
-        setDraft(undefined)
-        setMessage("")
-      }}>撤销修改</button>
-      <button type="submit" disabled={!draft || disabled}>{saving ? "保存中…" : "保存"}</button>
+      <Tip tip={restoreTip} disabled={disabled}><button type="button" className="gc-btn" data-action="restore"
+        disabled={disabled} onClick={restore}><ResetIcon /><span>恢复默认</span></button></Tip>
+      <span role="status" className="gc-save-status" data-tone={statusText ? statusTone : undefined}
+        aria-live="polite">{statusText}</span>
+      <Tip tip={undoTip} disabled={undoDisabled}><button type="button" className="gc-btn" data-action="undo"
+        disabled={undoDisabled} onClick={discard}><UndoIcon /><span>撤销修改</span></button></Tip>
+      <Tip tip={saveTip} disabled={saveDisabled}><button type="submit" className="gc-btn gc-primary" data-action="save"
+        disabled={saveDisabled}><CheckIcon /><span>{saving ? "保存中…" : "保存"}</span></button></Tip>
     </footer>
   </form>
 }
@@ -451,21 +755,39 @@ function WorkspaceEditor({ snapshot, defaults, remote, sessionId, saved, dirtyCh
   saved(snapshot: WorkspaceSnapshot): void; dirtyChanged(dirty: boolean): void; t: Translate
 }) {
   const [draft, setDraft] = useState<WorkspaceDraft>()
-  const [message, setMessage] = useState("")
+  const [message, setMessage] = useState<Notice>()
   const [saving, setSaving] = useState(false)
+  const [invalidJson, setInvalidJson] = useState<ReadonlySet<string>>(() => new Set())
+  const [resetToken, setResetToken] = useState(0)
   const currentDraft = draft?.revision === snapshot.revision ? draft : undefined
   const value = currentDraft?.value ?? snapshot.values
   const disabled = saving
   const dirty = Boolean(currentDraft)
+  const hasInvalidJson = invalidJson.size > 0
+
+  /** 记录自定义 JSON 字段的校验状态，任一字段无效时阻止整表保存。 */
+  const invalidChanged = useCallback((name: string, invalid: boolean) => {
+    setInvalidJson(current => {
+      if (current.has(name) === invalid) return current
+      const next = new Set(current)
+      if (invalid) next.add(name)
+      else next.delete(name)
+      return next
+    })
+  }, [])
 
   useEffect(() => {
-    dirtyChanged(dirty)
+    dirtyChanged(dirty || hasInvalidJson)
     return () => { dirtyChanged(false) }
-  }, [dirty, dirtyChanged])
+  }, [dirty, dirtyChanged, hasInvalidJson])
 
   /** 校验有效值并只保存项目显式覆盖，成功后由父组件替换文件快照。 */
   async function save(event: FormEvent) {
     event.preventDefault()
+    if (hasInvalidJson) {
+      setMessage({ text: t("invalidJsonStatus"), tone: "error" })
+      return
+    }
     if (!currentDraft || saving) return
     try {
       validateOverrides(currentDraft.value)
@@ -473,10 +795,10 @@ function WorkspaceEditor({ snapshot, defaults, remote, sessionId, saved, dirtyCh
       const request: SaveWorkspaceRequest = { revision: snapshot.revision, values: currentDraft.explicit }
       const next = await call<WorkspaceSnapshot>(remote, "gymcraft/saveWorkspace", { sessionId, request })
       setDraft(undefined)
-      setMessage(t("saved"))
+      setMessage({ text: t("saved"), tone: "success" })
       saved(next)
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      setMessage({ text: error instanceof Error ? error.message : String(error), tone: "error" })
     } finally {
       setSaving(false)
     }
@@ -488,26 +810,67 @@ function WorkspaceEditor({ snapshot, defaults, remote, sessionId, saved, dirtyCh
     const explicit = editExplicit(snapshot, base, next)
     if (sameValue(next, snapshot.values) && sameValue(explicit, snapshot.explicit)) setDraft(undefined)
     else setDraft({ revision: snapshot.revision, value: next, explicit })
-    setMessage("")
+    setMessage(undefined)
   }
 
+  /** 丢弃当前草稿并重新挂载 JSON 编辑器，使无效文本与校验状态一并清除。 */
+  function discard() {
+    setDraft(undefined)
+    setMessage(undefined)
+    setInvalidJson(new Set())
+    setResetToken(token => token + 1)
+  }
+
+  /** 载入当前全局配置作为草稿；没有实际差异时直接结束编辑并反馈。 */
+  function followGlobal() {
+    setInvalidJson(new Set())
+    setResetToken(token => token + 1)
+    const value = withDefaultOverrides(defaults)
+    if (sameValue(value, snapshot.values) && !Object.keys(snapshot.explicit).length) {
+      setDraft(undefined)
+      setMessage({ text: t("alreadyGlobal"), tone: "info" })
+      return
+    }
+    setDraft({ revision: snapshot.revision, value, explicit: {} })
+    setMessage({ text: t("defaultsApplied"), tone: "info" })
+  }
+
+  const statusText = hasInvalidJson ? t("invalidJsonStatus") : message?.text ?? (dirty ? t("unsaved") : "")
+  const statusTone = hasInvalidJson ? "error" : message?.tone ?? "warn"
+  const undoDisabled = (!currentDraft && !hasInvalidJson) || saving
+  const saveDisabled = !currentDraft || disabled || hasInvalidJson
   return <section className="gc-workspace">
-    <h2>{t("workspaceConfig")}</h2>
-    <p>{t("workspaceHint")}</p>
-    {currentDraft && <p className="gc-warning">{t("unsaved")}</p>}
-    <div className="gc-files"><span>{t("files")}</span>
-      <code>{snapshot.environmentPath}</code><code>{snapshot.llmPath}</code></div>
+    <div className="gc-section-heading">
+      <div className="gc-title-tip" title={t("workspaceHelp")}><h2>{t("workspaceConfig")}</h2></div>
+    </div>
+    <p className="gc-section-desc">{t("workspaceHint")}</p>
+    <details className="gc-files" title={t("filesTip")}>
+      <summary><FolderIcon /><span>{t("files")}</span></summary>
+      <div className="gc-files-list">
+        <code title={snapshot.environmentPath}>{snapshot.environmentPath}</code>
+        <code title={snapshot.llmPath}>{snapshot.llmPath}</code>
+      </div>
+    </details>
     <form className="gymcraft-config" onSubmit={save}>
-      <OverrideFields value={value} disabled={disabled} change={change} />
+      <OverrideFields value={value} disabled={disabled} change={change} inherited={defaults}
+        resetToken={resetToken} invalidChanged={invalidChanged} />
       <footer>
-        <button type="button" disabled={disabled} onClick={() => {
-          setDraft({ revision: snapshot.revision, value: withDefaultOverrides(defaults), explicit: {} })
-          setMessage("")
-        }}>{t("defaults")}</button>
-        <span role="status">{message}</span>
-        <button type="button" disabled={!currentDraft || saving} onClick={() => { setDraft(undefined); setMessage("") }}>
-          {t("undo")}</button>
-        <button type="submit" disabled={!currentDraft || disabled}>{saving ? t("saving") : t("save")}</button>
+        <Tip tip={disabled ? t("savingTip") : t("followGlobalTip")} disabled={disabled}>
+          <button type="button" className="gc-btn" data-action="defaults" disabled={disabled}
+            onClick={followGlobal}><ResetIcon /><span>{t("defaults")}</span></button>
+        </Tip>
+        <span role="status" className="gc-save-status" data-tone={statusText ? statusTone : undefined}
+          aria-live="polite">{statusText}</span>
+        <Tip tip={saving ? t("savingTip") : currentDraft || hasInvalidJson ? t("undoTip") : t("undoDisabled")}
+          disabled={undoDisabled}>
+          <button type="button" className="gc-btn" data-action="undo" disabled={undoDisabled}
+            onClick={discard}><UndoIcon /><span>{t("undo")}</span></button>
+        </Tip>
+        <Tip tip={saving ? t("savingTip") : hasInvalidJson ? t("invalidJsonSaveTip")
+          : currentDraft ? t("saveTip") : t("saveDisabled")} disabled={saveDisabled}>
+          <button type="submit" className="gc-btn gc-primary" data-action="save" disabled={saveDisabled}>
+            <CheckIcon /><span>{saving ? t("saving") : t("save")}</span></button>
+        </Tip>
       </footer>
     </form>
   </section>
@@ -541,7 +904,9 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
   const [entityUuid, setEntityUuid] = useState("")
   const [task, setTask] = useState("")
   const [busy, setBusy] = useState<"start" | "stop" | "refresh" | "">("")
-  const [error, setError] = useState("")
+  const [approvalBusy, setApprovalBusy] = useState("")
+  const [error, setError] = useState<UiProblem>()
+  const [statusError, setStatusError] = useState("")
   const [discoveryError, setDiscoveryError] = useState("")
   const generation = useRef(0)
   const discoveryAbort = useRef<AbortController | undefined>(undefined)
@@ -556,7 +921,8 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
     const controller = new AbortController()
     discoveryAbort.current = controller
     if (showBusy) setBusy("refresh")
-    setError("")
+    setError(undefined)
+    setStatusError("")
     setDiscoveryError("")
     setWorkspaceError("")
     setDiscoveryLoading(true)
@@ -568,10 +934,12 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
       ])
       if (ticket !== generation.current) return
       if (nextStatus.status === "fulfilled") setStatus(nextStatus.value)
-      else setError(nextStatus.reason instanceof Error ? nextStatus.reason.message : String(nextStatus.reason))
+      else {
+        setStatus(undefined)
+        setStatusError(nextStatus.reason instanceof Error ? nextStatus.reason.message : String(nextStatus.reason))
+      }
       if (nextWorkspace.status === "fulfilled") {
         setWorkspace(nextWorkspace.value)
-        setTask(current => current || nextWorkspace.value.values.task || "")
       } else {
         setWorkspace(undefined)
         setWorkspaceError(nextWorkspace.reason instanceof Error
@@ -607,6 +975,8 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
   // 切换会话后清空旧数据，再并行读取新工作区。
   useEffect(() => {
     setStatus(undefined)
+    setStatusError("")
+    setError(undefined)
     setWorkspace(undefined)
     setWorkspaceError("")
     setEnvironments(undefined)
@@ -621,32 +991,40 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
     }
   }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** 只刷新游戏状态，用于运行中的轻量更新。 */
+  /** 只刷新游戏状态；同时用于运行轮询和模型审批发现，丢弃已被完整刷新取代的结果。 */
   const refreshStatus = useCallback(async () => {
     if (!sessionId || !tab.visible) return
-    try { setStatus(await call<GameStatus>(remote, "gymcraft/status", { sessionId })) } catch { /* 保留最后可用状态。 */ }
+    const ticket = generation.current
+    try {
+      const next = await call<GameStatus>(remote, "gymcraft/status", { sessionId })
+      if (ticket !== generation.current) return
+      setStatus(next)
+      setStatusError("")
+    } catch { /* 保留最后可用状态。 */ }
   }, [remote, sessionId, tab.visible])
 
+  // 面板可见时常驻轻量轮询：Host 状态查询不发 RPC，停机和终局状态同样可能收到模型审批。
   useEffect(() => {
     if (!tab.visible) return
-    if (status?.phase !== "running" && status?.phase !== "starting") return
+    void refreshStatus()
     const timer = setInterval(() => { void refreshStatus() }, 3000)
     return () => clearInterval(timer)
-  }, [status?.phase, refreshStatus, tab.visible])
+  }, [refreshStatus, tab.visible])
 
   /** 使用当前选择和任务启动环境，并立即显示 Host 返回状态。 */
   async function start() {
     if (!sessionId || !entityUuid || busy || !detectionCurrent || !selectedEnvironment || selectedEnvironment.connected) return
     setBusy("start")
-    setError("")
+    setError(undefined)
     const controller = new AbortController()
     startAbort.current = controller
     try {
       rememberEntity(storageKey, entityUuid)
       setStatus(await call<GameStatus>(remote, "gymcraft/start",
-        { sessionId, request: { entityUuid, task, address: environments?.address ?? "" } }, controller.signal))
+        { sessionId, request: { entityUuid, task: task.trim(), address: environments?.address ?? "" } }, controller.signal))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      const raw = reason instanceof Error ? reason.message : String(reason)
+      setError(connectionProblem(raw) ? { text: t("serviceUnreachable"), detail: raw } : { text: raw })
       await refreshStatus()
     } finally { setBusy("") }
   }
@@ -655,12 +1033,31 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
   async function stop() {
     if (!sessionId || busy) return
     setBusy("stop")
-    setError("")
+    setError(undefined)
     try {
       setStatus(await call<GameStatus>(remote, "gymcraft/stop", { sessionId }))
       if (sessionId) await refresh(sessionId)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
+    } catch (reason) {
+      const raw = reason instanceof Error ? reason.message : String(reason)
+      setError(connectionProblem(raw) ? { text: t("serviceUnreachable"), detail: raw } : { text: raw })
+    }
     finally { setBusy("") }
+  }
+
+  /** 仅通过当前面板的明确按钮完成一次性模型启停授权。 */
+  async function approve(allowed: boolean) {
+    const approval = status?.approval
+    if (!sessionId || !approval || approvalBusy) return
+    setApprovalBusy(approval.requestId)
+    setError(undefined)
+    try {
+      setStatus(await call<GameStatus>(remote, "gymcraft/approve", {
+        sessionId, request: { requestId: approval.requestId, allowed },
+      }))
+    } catch (reason) {
+      setError({ text: reason instanceof Error ? reason.message : String(reason) })
+      await refreshStatus()
+    } finally { setApprovalBusy("") }
   }
 
   const selectedEnvironment = environments?.items.find(item => item.entityUuid === entityUuid)
@@ -669,58 +1066,125 @@ function EnvironmentPanel({ form, remote, sessionId, useTabInfo, t }: PanelProps
   const detectionCurrent = Boolean(environments && workspace && !discoveryLoading && !discoveryError &&
     environments.address === workspace.values.address)
   const defaults = withDefaultOverrides(globalSource.value?.overrides)
+  const startAvailable = Boolean(sessionId && entityUuid && status?.agentReady && !engaged && !busy &&
+    !workspaceDirty && detectionCurrent && selectedEnvironment && !selectedEnvironment.connected)
+  const stopAvailable = Boolean(status?.canStop && !busy)
+  const refreshDisabled = !sessionId || Boolean(busy) || workspaceDirty
+  let startReason = ""
+  if (busy) startReason = busy === "start" ? t("starting") : busy === "stop" ? t("stopping") : t("refreshing")
+  else if (!sessionId) startReason = t("openSession")
+  else if (statusError) startReason = t("statusErrorHint")
+  else if (status?.phase === "unavailable") startReason = t("sessionUnavailable")
+  else if (status?.phase === "ended") startReason = t("endedTip")
+  else if (!status) startReason = t("statusLoading")
+  else if (!status.agentReady) startReason = t("openSession")
+  else if (running) startReason = t("runningTip")
+  else if (workspaceDirty) startReason = t("dirtyStartTip")
+  else if (discoveryError) startReason = t("detectError")
+  else if (discoveryLoading || !environments) startReason = t("detectLoading")
+  else if (!workspace) startReason = workspaceError ? t("workspaceUnavailable") : t("loading")
+  else if (!detectionCurrent) startReason = t("addressChangedTip")
+  else if (!environments.items.length) startReason = t("noEntityTip")
+  else if (selectedEnvironment?.connected) startReason = t("occupiedTip")
+  else if (!entityUuid || !selectedEnvironment) startReason = t("selectEntityTip")
+  const refreshTip = busy === "refresh" ? t("refreshing") : workspaceDirty ? t("refreshBlockedTip")
+    : busy ? t("busyTip") : !sessionId ? t("openSession") : t("refreshTip")
+  const emptyEnvironments = Boolean(!discoveryLoading && !discoveryError && environments && !environments.items.length)
+  const inlineEnvironmentStatus = discoveryLoading || Boolean(discoveryError) || emptyEnvironments
+  const actionHint = busy || running || inlineEnvironmentStatus ? "" : startAvailable ? t("startNote") : startReason
+  const waitingForData = (!status && !statusError) || (!workspace && !workspaceError)
+  const discoverySummary = connectionProblem(discoveryError) ? t("serviceUnreachable") : t("detectFailed")
+  const statusSummary = connectionProblem(statusError) ? t("serviceUnreachable") : statusError
+  const statusClass = status?.phase ?? (statusError ? "unavailable" : "stopped")
+  const statusText = status?.text ?? (statusError ? t("statusUnknown") : t("statusLoading"))
+  const defaultTask = (workspace?.values.task ?? "").replace(/\s+/g, " ").trim()
+  const taskPlaceholder = defaultTask ? t("taskDefaultHint") + defaultTask : t("taskHint")
   return <section className="gymcraft-panel" aria-label={t("title")}>
-    <header className="gc-panel-header"><div><h1>{t("title")}</h1><p>{t("subtitle")}</p></div>
-      <button type="button" disabled={!sessionId || Boolean(busy) || workspaceDirty} onClick={() => void refresh(sessionId, true)}>
-        {busy === "refresh" ? t("refreshing") : t("refresh")}</button></header>
     <div className="gc-panel-body">
-      {error && <p className="gc-error" role="alert">{error}</p>}
+      {statusError && <ProblemNotice text={statusSummary} detail={statusError} label={t("errorDetails")} />}
+      {error && <ProblemNotice text={error.text} detail={error.detail} label={t("errorDetails")} />}
+      {status?.approval && <section className="gc-status-card gc-approval" role="alert">
+        <h2>{status.approval.operation === "start" ? t("approvalStart") : t("approvalStop")}</h2>
+        <p>{t("approvalHint")}</p>
+        <pre className="gc-approval-reason">{status.approval.reason}</pre>
+        <div className="gc-actions">
+          <button type="button" className="gc-btn gc-primary" data-action="approval-allow"
+            disabled={Boolean(approvalBusy)} onClick={() => void approve(true)}>{t("allowOnce")}</button>
+          <button type="button" className="gc-btn" data-action="approval-reject"
+            disabled={Boolean(approvalBusy)} onClick={() => void approve(false)}>{t("rejectOnce")}</button>
+        </div>
+      </section>}
       <section className="gc-status-card">
         <div className="gc-section-title"><h2>{t("status")}</h2>
-          <span className={"gc-phase gc-" + (status?.phase ?? "stopped")}>{status?.text ?? "…"}</span></div>
-        <div className="gc-status-meta"><span>{t("steps")}: {status?.steps ?? 0}</span>
-          {status?.entityUuid && <code>{status.entityUuid}</code>}</div>
-        <label>{t("currentTask")}<textarea rows={2} value={task} disabled={engaged || Boolean(busy)}
-          placeholder={t("taskHint")} onChange={event => setTask(event.target.value)} /></label>
-        <label>{t("entity")}<div className="gc-entity-row"><select name="environment_entity" value={entityUuid}
-          disabled={engaged || Boolean(busy) || !environments} onChange={event => {
-            setEntityUuid(event.target.value)
-            rememberEntity(storageKey, event.target.value)
-          }}>
-          <option value="">{t("entityPlaceholder")}</option>
-          {environments?.items.map(item => <option key={item.entityUuid} value={item.entityUuid} disabled={item.connected}>
-            {item.envType} · {item.entityUuid}{item.connected ? " · " + t("occupied") : ""}</option>)}
-        </select><button type="button" disabled={running || Boolean(busy) || workspaceDirty}
-          onClick={() => void refresh(sessionId, true)}>
-          {t("refresh")}</button></div></label>
-        {discoveryError && <p className="gc-warning">{t("detectError")}: {discoveryError}</p>}
-        {discoveryLoading && !discoveryError && <p className="gc-warning">{t("detectLoading")}</p>}
-        {!discoveryLoading && !discoveryError && environments && !environments.items.length &&
-          <p className="gc-warning">{t("noEntity")}</p>}
-        <p className="gc-warning">{t("startWarning")}</p>
-        {status && !status.agentReady && <p className="gc-warning">{t("openSession")}</p>}
-        <div className="gc-actions">
-          <button type="button" className="gc-primary" disabled={!sessionId || !entityUuid || !status?.agentReady ||
-            engaged || Boolean(busy) || workspaceDirty || !detectionCurrent || !selectedEnvironment ||
-            selectedEnvironment.connected} onClick={() => void start()}>
-            {busy === "start" ? t("starting") : t("start")}</button>
-          <button type="button" disabled={!engaged || Boolean(busy)} onClick={() => void stop()}>
-            {busy === "stop" ? t("stopping") : t("stop")}</button>
+          <div className="gc-status-tools">
+            <span className={"gc-phase gc-" + statusClass}>{statusText}</span>
+            <Tip tip={refreshTip} disabled={refreshDisabled}>
+              <button type="button" className="gc-btn gc-btn-ghost gc-btn-compact" data-action="refresh"
+                aria-busy={busy === "refresh"} disabled={refreshDisabled} onClick={() => void refresh(sessionId, true)}>
+                <span className={busy === "refresh" ? "gc-spin" : undefined}><RefreshIcon /></span>
+                <span>{busy === "refresh" ? t("refreshing") : t("refresh")}</span>
+              </button>
+            </Tip>
+          </div>
         </div>
+        <div className="gc-stats">
+          <div className="gc-stat"><span>{t("steps")}</span><strong>{status?.steps ?? "—"}</strong></div>
+          {status?.entityUuid && <div className="gc-stat gc-stat-entity"><span>{t("currentEntity")}</span>
+            <code title={status.entityUuid}>{status.entityUuid}</code></div>}
+        </div>
+        <div className="gc-run-form">
+          <label title={t("taskTip")}><span className="gc-field-label">{t("currentTask")}</span>
+            <textarea name="run_task" rows={2} value={task} disabled={engaged || Boolean(busy)} title={t("taskTip")}
+              placeholder={taskPlaceholder} onChange={event => setTask(event.target.value)} /></label>
+          <label title={t("entityTip")}><span className="gc-field-label">{t("entity")}</span>
+            <select name="environment_entity" value={entityUuid} title={t("entityTip")}
+              disabled={engaged || Boolean(busy) || !environments} onChange={event => {
+                setEntityUuid(event.target.value)
+                rememberEntity(storageKey, event.target.value)
+              }}>
+              <option value="">{t("entityPlaceholder")}</option>
+              {environments?.items.map(item => <option key={item.entityUuid} value={item.entityUuid} disabled={item.connected}>
+                {item.envType} · {item.entityUuid}{item.connected ? " · " + t("occupied") : ""}</option>)}
+            </select></label>
+        </div>
+        {discoveryError && <div className="gc-inline-problem">
+          <p className="gc-inline-status gc-inline-error">{discoverySummary}</p>
+          <details className="gc-problem-details"><summary>{t("errorDetails")}</summary><code>{discoveryError}</code></details>
+        </div>}
+        {discoveryLoading && !discoveryError && <p className="gc-inline-status"><span className="gc-spinner" aria-hidden="true" />
+          {t("detectLoading")}</p>}
+        {emptyEnvironments && <p className="gc-inline-status gc-inline-warn">{t("noEntity")}</p>}
+        <div className="gc-actions">
+          <Tip tip={startAvailable ? t("startTip") : startReason || t("startTip")} disabled={!startAvailable}>
+            <button type="button" className="gc-btn gc-primary" data-action="start" disabled={!startAvailable}
+              onClick={() => void start()}><PlayIcon /><span>{busy === "start" ? t("starting") : t("start")}</span></button>
+          </Tip>
+          <Tip tip={stopAvailable ? t("stopTip") : busy === "stop" ? t("stopping") : busy ? t("busyTip")
+            : engaged ? t("stopPendingTip") : t("stopDisabledTip")}
+            disabled={!stopAvailable}>
+            <button type="button" className="gc-btn" data-action="stop" disabled={!stopAvailable}
+              onClick={() => void stop()}><StopIcon /><span>{busy === "stop" ? t("stopping") : t("stop")}</span></button>
+          </Tip>
+        </div>
+        {actionHint && <p className="gc-action-hint" data-kind={startAvailable ? "note" : waitingForData ? "pending" : "blocked"}>
+          {actionHint}</p>}
       </section>
       {workspace
         ? <WorkspaceEditor snapshot={workspace} defaults={defaults} remote={remote}
             sessionId={sessionId} t={t} dirtyChanged={setWorkspaceDirty} saved={next => {
               setWorkspace(next)
-              setError("")
+              setError(undefined)
               setEntityUuid("")
               setEnvironments(undefined)
               void refresh(sessionId)
             }} />
         : workspaceError
-          ? <section className="gc-workspace"><h2>{t("workspaceConfig")}</h2>
-              <p className="gc-error" role="alert">{workspaceError}</p></section>
-          : <p>{t("loading")}</p>}
+          ? <section className="gc-workspace"><div className="gc-section-heading">
+              <div className="gc-title-tip" title={t("workspaceHelp")}><h2>{t("workspaceConfig")}</h2></div></div>
+              <ProblemNotice text={connectionProblem(workspaceError) ? t("serviceUnreachable") : workspaceError}
+                detail={workspaceError} label={t("errorDetails")} /></section>
+          : <div className="gc-state"><span className="gc-state-mark gc-pulse" aria-hidden="true" />
+              <span>{t("loading")}</span></div>}
     </div>
   </section>
 }

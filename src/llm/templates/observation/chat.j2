@@ -1,9 +1,0 @@
-{%- if messages|length > 0 %}
-New message received.
-{%- for message in messages %}
-
-[tick:{{ message.gameTick }}]{% if message.sender %} <{{ message.sender }}>{% endif %} {{ message.content|quote }}
-{%- endfor %}
-
-You might reply to these messages
-{%- endif %}

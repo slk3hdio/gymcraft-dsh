@@ -75,12 +75,12 @@ async function environmentPanel() {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   let visible = true
   let nextTimer = 0
-  const timers = new Set()
+  const timers = new Map()
   const nativeSetInterval = globalThis.setInterval
   const nativeClearInterval = globalThis.clearInterval
-  globalThis.setInterval = (_callback, _delay, ..._args) => {
+  globalThis.setInterval = (callback, _delay, ..._args) => {
     const id = ++nextTimer
-    timers.add(id)
+    timers.set(id, callback)
     return id
   }
   globalThis.clearInterval = id => { timers.delete(id) }
@@ -117,8 +117,10 @@ async function environmentPanel() {
       { entityUuid: "entity-b", envType: "gymcraft:test", connected: true },
     ],
   }
-  let currentStatus = { available: true, agentReady: true, phase: "stopped", text: "未连接", steps: 0 }
-  const calls = { start: [], stop: 0, save: [] }
+  let currentStatus = { available: true, agentReady: true, phase: "stopped", canStop: false, text: "未连接", steps: 0 }
+  const calls = { start: [], stop: 0, save: [], approve: [] }
+  let discoveryFailure = ""
+  let statusFailure = ""
   const remote = {
     /** 模拟 Client Remote 挂载生命周期。 */
     async $mount() { return async () => {} },
@@ -126,11 +128,13 @@ async function environmentPanel() {
       /** 返回当前状态。 */
       async status(sessionId) {
         assert.equal(sessionId, "session-1")
+        if (statusFailure) throw Error(statusFailure)
         return { ok: true, value: currentStatus }
       },
       /** 返回自动检测到的两个环境。 */
       async environments(sessionId) {
         assert.equal(sessionId, "session-1")
+        if (discoveryFailure) throw Error(discoveryFailure)
         return { ok: true, value: environments }
       },
       /** 返回工作区文件快照。 */
@@ -142,14 +146,21 @@ async function environmentPanel() {
       async start(sessionId, request) {
         assert.equal(sessionId, "session-1")
         calls.start.push(request)
-        currentStatus = { ...currentStatus, phase: "running", text: "已连接", entityUuid: request.entityUuid }
+        currentStatus = { ...currentStatus, phase: "running", canStop: true, text: "已连接", entityUuid: request.entityUuid }
         return { ok: true, value: currentStatus }
       },
       /** 记录停止操作。 */
       async stop(sessionId) {
         assert.equal(sessionId, "session-1")
         calls.stop++
-        currentStatus = { ...currentStatus, phase: "stopped", text: "未连接" }
+        currentStatus = { ...currentStatus, phase: "stopped", canStop: false, text: "未连接" }
+        return { ok: true, value: currentStatus }
+      },
+      /** 记录面板审批决定并模拟 Host 在恢复执行前返回的即时状态。 */
+      async approve(sessionId, request) {
+        assert.equal(sessionId, "session-1")
+        calls.approve.push(request)
+        currentStatus = { available: true, agentReady: true, phase: "stopped", canStop: false, text: "未连接", steps: 0 }
         return { ok: true, value: currentStatus }
       },
       /** 记录保存请求并返回新的文件版本。 */
@@ -172,17 +183,142 @@ async function environmentPanel() {
     await new Promise(resolve => setTimeout(resolve, 0))
   })
 
+  /** 按稳定的操作标记查询按钮，界面图标和布局变化不影响交互断言。 */
+  const button = action => root.root.findByProps({ "data-action": action })
+  /** 通过原生控件名查找输入，模拟浏览器传入的变更事件。 */
+  const control = name => root.root.find(node => typeof node.type === "string" && node.props.name === name)
+  /** 提交一次控件变更，等待 React 完成重渲染。 */
+  async function editControl(name, event) {
+    await act(async () => control(name).props.onChange(event))
+  }
+  /** 手动触发当前面板的轻量状态轮询，等待异步状态更新完成。 */
+  async function pollStatus() {
+    await act(async () => {
+      for (const callback of timers.values()) callback()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+  }
+
+  // 即使本地状态是 stopped，可见面板也会常驻轻量轮询以发现模型启动审批。
+  assert.equal(timers.size, 1)
+  currentStatus = { ...currentStatus, phase: "starting", text: "正在启动环境",
+    approval: { requestId: "approval-1", operation: "start", reason: "GymCraft 启动授权\n服务 localhost:50051" } }
+  await pollStatus()
+  assert.match(root.root.findByProps({ className: "gc-approval-reason" }).children.join(""), /GymCraft 启动授权/)
+  assert.equal(button("start").props.disabled, true)
+  // Host 在启动前或启动中无法停止，界面不能提供一个无效果的停止操作。
+  assert.equal(button("stop").props.disabled, true)
+  assert.equal(button("stop").parent.props.title, "stopPendingTip")
+  await act(async () => {
+    button("approval-allow").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(calls.approve, [{ requestId: "approval-1", allowed: true }])
+  assert.equal(root.root.findAll(node => node.props && node.props["data-action"] === "approval-allow").length, 0)
+  currentStatus = { available: true, agentReady: true, phase: "stopped", canStop: false, text: "未连接", steps: 0 }
+  await pollStatus()
+  assert.equal(button("start").props.disabled, false)
+
   const entity = root.root.findByProps({ name: "environment_entity" })
   assert.equal(entity.props.value, "entity-a")
   const occupied = root.root.findAllByType("option").find(node => node.props.value === "entity-b")
   assert.equal(occupied.props.disabled, true)
   assert.equal(root.root.findAllByType("input").some(node => node.props.name === "entity_uuid"), false)
+  assert.equal(root.root.findByProps({ className: "gc-action-hint" }).children.join(""), "startNote")
+  assert.match(control("address").props.title, /服务地址/)
+  assert.equal(root.root.findAllByProps({ title: "refreshTip" }).length, 1)
+  assert.equal(root.root.findAll(node => typeof node.type === "string" && node.type === "button"
+    && String(node.props.className).includes("gc-help")).length, 0)
+  assert.equal(root.root.findByProps({ className: "gc-title-tip" }).props.title, "workspaceHelp")
+  // 单次任务必须是真正的可选覆盖，不能预填旧默认值并在保存后仍发给 Host。
+  assert.equal(control("run_task").props.value, "")
+  assert.equal(control("run_task").props.placeholder, "taskDefaultHintBeat the game.")
 
+  // 检测失败时只显示一条可操作摘要，底层错误可展开复制，不再重复显示按钮下提示。
+  discoveryFailure = "14 UNAVAILABLE: No connection established. Error: connect ECONNREFUSED 127.0.0.1:50051"
   await act(async () => {
-    root.root.findByProps({ className: "gc-primary" }).props.onClick()
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
-  assert.deepEqual(calls.start, [{ entityUuid: "entity-a", task: "Beat the game.", address: "localhost:50051" }])
+  const discoveryNotice = root.root.findByProps({ className: "gc-inline-status gc-inline-error" })
+  assert.equal(discoveryNotice.children.join(""), "serviceUnreachable")
+  const discoveryDetails = discoveryNotice.parent.findByType("details")
+  assert.equal(discoveryDetails.props.open, undefined)
+  assert.match(discoveryDetails.findByType("code").children.join(""), /ECONNREFUSED/)
+  assert.equal(root.root.findAllByProps({ className: "gc-action-hint" }).length, 0)
+  assert.equal(button("start").props.disabled, true)
+  assert.equal(button("start").parent.props.title, "detectError")
+  assert.equal(button("start").parent.props.tabIndex, 0)
+  discoveryFailure = ""
+  await act(async () => {
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+
+  // 空列表只保留一条警告，不再要求用户选择一个并不存在的实体。
+  const detectedItems = environments.items
+  environments.items = []
+  await act(async () => {
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.equal(root.root.findByProps({ className: "gc-inline-status gc-inline-warn" }).children.join(""), "noEntity")
+  assert.equal(root.root.findAllByProps({ className: "gc-action-hint" }).length, 0)
+  assert.equal(button("start").props.disabled, true)
+  assert.equal(button("start").parent.props.title, "noEntityTip")
+  environments.items = detectedItems
+  await act(async () => {
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+
+  // 状态请求失败时不能继续沿用旧的“可启动”状态，技术细节保持折叠。
+  statusFailure = "14 UNAVAILABLE: No connection established. Error: connect ECONNREFUSED 127.0.0.1:50051"
+  await act(async () => {
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  const statusBanner = root.root.findByProps({ role: "alert" })
+  assert.equal(statusBanner.findByType("p").children.join(""), "serviceUnreachable")
+  assert.match(statusBanner.findByType("code").children.join(""), /ECONNREFUSED/)
+  assert.equal(root.root.findByProps({ className: "gc-phase gc-unavailable" }).children.join(""), "statusUnknown")
+  assert.equal(control("address").props.value, "localhost:50051")
+  assert.equal(button("start").props.disabled, true)
+  assert.equal(button("stop").props.disabled, true)
+  assert.equal(button("start").parent.props.title, "statusErrorHint")
+  assert.equal(root.root.findByProps({ className: "gc-action-hint" }).children.join(""), "statusErrorHint")
+  statusFailure = ""
+  await act(async () => {
+    button("refresh").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.equal(root.root.findByProps({ className: "gc-phase gc-stopped" }).children.join(""), "未连接")
+  assert.equal(button("start").props.disabled, false)
+
+  // 清空数值字段时直接显示它将继承的全局值，同时解释刷新和启动为何暂不可用。
+  await editControl("default_timeout_seconds", { target: { value: "", valueAsNumber: NaN } })
+  assert.equal(control("default_timeout_seconds").props.placeholder, "跟随全局 · 10")
+  assert.equal(button("refresh").props.disabled, true)
+  assert.equal(button("start").props.disabled, true)
+  assert.equal(root.root.findByProps({ className: "gc-action-hint" }).children.join(""), "dirtyStartTip")
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "unsaved")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "warn")
+  await act(async () => button("undo").props.onClick())
+  assert.equal(control("default_timeout_seconds").props.value, 10)
+  assert.equal(root.root.findByProps({ className: "gc-action-hint" }).children.join(""), "startNote")
+
+  await act(async () => {
+    button("start").props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(calls.start, [{ entityUuid: "entity-a", task: "", address: "localhost:50051" }])
   assert.match(JSON.stringify(root.toJSON()), /已连接/)
   assert.equal(timers.size, 1)
 
@@ -203,54 +339,73 @@ async function environmentPanel() {
   assert.equal(timers.size, 1)
   assert.equal(root.root.findByProps({ name: "address" }).props.value, "draft.example:50051")
   await act(async () => {
-    root.root.findAllByType("button").find(node => node.children.join("") === "undo").props.onClick()
+    button("undo").props.onClick()
   })
 
   // 自然结束后仍允许停止，停止后可以再次启动。
   await act(async () => {
-    currentStatus = { ...currentStatus, phase: "ended", text: "回合已结束" }
-    root.root.findAllByType("button").find(node => node.children.join("") === "refresh").props.onClick()
+    currentStatus = { ...currentStatus, phase: "ended", canStop: true, text: "回合已结束" }
+    button("refresh").props.onClick()
     await new Promise(resolve => setTimeout(resolve, 0))
   })
-  assert.equal(root.root.findByProps({ className: "gc-primary" }).props.disabled, true)
-  const endedStop = root.root.findAllByType("button").find(node => node.children.join("") === "stop")
-  assert.equal(endedStop.props.disabled, false)
+  assert.equal(button("start").props.disabled, true)
+  assert.equal(button("stop").props.disabled, false)
+  assert.equal(root.root.findByProps({ className: "gc-action-hint" }).children.join(""), "endedTip")
 
   await act(async () => {
-    const buttons = root.root.findAllByType("button")
-    buttons.find(node => node.children.join("") === "stop").props.onClick()
+    button("stop").props.onClick()
     await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
   assert.equal(calls.stop, 1)
   await act(async () => {
-    root.root.findByProps({ className: "gc-primary" }).props.onClick()
+    button("start").props.onClick()
     await new Promise(resolve => setTimeout(resolve, 0))
   })
   assert.equal(calls.start.length, 2)
   await act(async () => {
-    root.root.findAllByType("button").find(node => node.children.join("") === "stop").props.onClick()
+    button("stop").props.onClick()
     await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
   assert.equal(calls.stop, 2)
 
-  const editControl = (name, event) => root.root.find(
-    node => typeof node.type === "string" && node.props.name === name).props.onChange(event)
   /** 逐个提交控件变更，模拟真实用户每次输入后的 React 渲染。 */
   async function editCustom(name, event) {
-    await act(async () => editControl(name, event))
+    await editControl(name, event)
   }
   await editCustom("vendor:custom.label", { target: { value: "new-label" } })
   await editCustom("vendor:custom.threshold", { target: { value: "5", valueAsNumber: 5 } })
   await editCustom("vendor:custom.flag", { target: { checked: true } })
+  // 无效 JSON 在离焦后仍保持可见，并通过 aria 关联与状态栏明确阻止整表保存。
+  await editCustom("vendor:custom.nested", { target: { value: '{"x":' } })
+  const invalidJson = control("vendor:custom.nested")
+  const errorId = invalidJson.props["aria-describedby"]
+  assert.equal(invalidJson.props["aria-invalid"], true)
+  assert.ok(errorId)
+  assert.match(root.root.findByProps({ id: errorId }).children.join(""), /JSON 语法错误/)
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(button("undo").props.disabled, false)
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "invalidJsonStatus")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "error")
+  assert.equal(control("vendor:custom.nested").props.onBlur, undefined)
+  assert.equal(control("vendor:custom.nested").props.value, '{"x":')
+  assert.match(root.root.findByProps({ id: errorId }).children.join(""), /JSON 语法错误/)
+  await act(async () => {
+    root.root.findByType("form").props.onSubmit({ preventDefault() {} })
+  })
+  assert.equal(calls.save.length, 0)
   await editCustom("vendor:custom.nested", { target: { value: '{"x":2}' } })
+  assert.equal(control("vendor:custom.nested").props["aria-invalid"], undefined)
+  assert.equal(root.root.findAllByProps({ id: errorId }).length, 0)
+  assert.equal(button("save").props.disabled, false)
   await editCustom("vendor:custom.tags", { target: { value: '["a","b"]' } })
   await act(async () => {
     root.root.findByProps({ name: "address" }).props.onChange({ target: { value: "127.0.0.1:50052" } })
   })
-  assert.equal(root.root.findAllByType("button").filter(node => node.children.join("") === "refresh")
-    .every(node => node.props.disabled), true)
+  assert.equal(root.root.findAllByProps({ "data-action": "refresh" }).length, 1)
+  assert.equal(button("refresh").props.disabled, true)
+  assert.equal(button("refresh").parent.props.title, "refreshBlockedTip")
   await act(async () => {
     root.root.findByType("form").props.onSubmit({ preventDefault() {} })
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -264,10 +419,23 @@ async function environmentPanel() {
     label: "new-label", threshold: 5, flag: true, nested: { x: 2 }, tags: ["a", "b"],
   })
   assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "saved")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "success")
   assert.equal(root.root.findByProps({ name: "environment_entity" }).props.value, "entity-a")
+  // 撤销可以清除尚未写入草稿的无效 JSON，并恢复已保存的格式化文本。
+  await editCustom("vendor:custom.tags", { target: { value: '["a",' } })
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "error")
+  await act(async () => button("undo").props.onClick())
+  assert.deepEqual(JSON.parse(control("vendor:custom.tags").props.value), ["a", "b"])
+  assert.equal(control("vendor:custom.tags").props["aria-invalid"], undefined)
+  assert.equal(button("save").props.disabled, true)
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "")
   await act(async () => {
-    root.root.findAllByType("button").find(node => node.children.join("") === "defaults").props.onClick()
+    button("defaults").props.onClick()
   })
+  assert.equal(root.root.findByProps({ role: "status" }).children.join(""), "defaultsApplied")
+  assert.equal(root.root.findByProps({ role: "status" }).props["data-tone"], "info")
+  assert.equal(button("refresh").props.disabled, true)
   await act(async () => {
     root.root.findByType("form").props.onSubmit({ preventDefault() {} })
     await new Promise(resolve => setTimeout(resolve, 0))

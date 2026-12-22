@@ -3,23 +3,30 @@ import type { Agent } from "@deepseek-ai/dsh-agent"
 import type { Session } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-store"
 import type {} from "@deepseek-ai/dsh-working-directory"
-import { listEnvironments } from "gymcraft"
+import type { ApprovalOutcome } from "@deepseek-ai/dsh-user-approval"
+import { SessionController } from "gymcraft-llm"
 import { recoverObservation } from "./observation.js"
 import { Game } from "./game.js"
 import { GymcraftRemoteService } from "./service.js"
-import { resolveSettings } from "./settings.js"
 import { readWorkspaceSettings, saveWorkspaceSettings } from "./workspace.js"
-import type { GameStatus, SaveWorkspaceRequest, StartRequest } from "./protocol.js"
+import type { ApprovalRequest, GameStatus, SaveWorkspaceRequest, StartRequest } from "./protocol.js"
 import type { Overrides } from "./options.js"
 export { Config } from "./settings.js"
 
 export const name = "gymcraft"
 export const inject = ["agents", "sessions", "tools"]
 
-/** 注册工作区 Remote 操作和观测钩子，不添加斜杠命令或修改其他工具策略。 */
+interface PendingApproval {
+  requestId: string
+  operation: "start" | "stop"
+  reason: string
+  finish(outcome: ApprovalOutcome): void
+}
+
+/** 注册 DSH 面板、管理工具和观测钩子，保留宿主原有权限与其他工具。 */
 export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }): void {
   const games = new Map<Session, Game>()
-  const starting = new Map<Session, AbortController>()
+  const approvals = new Map<Session, Map<string, PendingApproval>>()
 
   /** 根据 Remote 字符串标识查找已加载会话。 */
   function sessionOf(sessionId: string): Session {
@@ -33,37 +40,57 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
     return ctx.get("workingDirectory")?.get(session) ?? session.header.cwd ?? process.cwd()
   }
 
-  /** 关闭精确匹配的会话，也撤销可能尚未完成的启动。 */
-  async function stop(session: Session): Promise<void> {
-    starting.get(session)?.abort()
-    const game = games.get(session)
-    if (!game) return
-    games.delete(session)
-    await game.close()
+  /** 每个 Agent 只创建一个适配器，管理工具随 Agent 生命周期存在。 */
+  function adapter(agent: Agent): Game {
+    let game = games.get(agent.session)
+    if (!game) {
+      game = new Game(agent, () => directoryOf(agent.session), () => settings.overrides.get())
+      games.set(agent.session, game)
+    }
+    return game
   }
 
-  /** 拒绝误触发的二次重置，成功登记后再提交任务。 */
-  async function start(agent: Agent, request: StartRequest, signal: AbortSignal): Promise<void> {
-    const { session } = agent
-    if (games.has(session) || starting.has(session)) throw Error("游戏正在运行，请先停止当前环境")
-    if (agent.status !== "idle") throw Error("请在 Agent 空闲时启动游戏")
-    const controller = new AbortController()
-    starting.set(session, controller)
-    const abort = AbortSignal.any([signal, controller.signal])
-    try {
-      const game = await Game.start(agent, directoryOf(session), request.task,
-        request.entityUuid, abort, settings.overrides.get(), request.address)
-      games.set(session, game)
-      try {
-        abort.throwIfAborted()
-        game.begin()
-      } catch (error) {
-        await stop(session)
-        throw error
+  /** 取消一个会话的全部待审批请求并释放会话引用，迟到按钮不能影响后续局次。 */
+  function cancelApprovals(session: Session): void {
+    const pending = approvals.get(session)
+    if (!pending) return
+    approvals.delete(session)
+    for (const item of pending.values()) item.finish("cancelled")
+  }
+
+  // GymCraft 只接受当前会话面板的明确点击，其他自动应答器不能放行。
+  ctx.on("approval/request", async (request, next) => {
+    if (request.toolName !== "gymcraft_start" && request.toolName !== "gymcraft_stop") return next()
+    const { session } = request.agent
+    const requestId = request.callId
+    if (!requestId || approvals.get(session)?.has(requestId)) return "unavailable"
+    const operation = request.toolName === "gymcraft_start" ? "start" : "stop"
+    const reason = request.reason ?? "GymCraft " + operation
+    return new Promise<ApprovalOutcome>(resolve => {
+      let timer: ReturnType<typeof setTimeout>
+      const pending: PendingApproval = {
+        requestId, operation, reason,
+        finish(outcome) {
+          clearTimeout(timer)
+          request.signal?.removeEventListener("abort", abort)
+          const pending = approvals.get(session)
+          pending?.delete(requestId)
+          if (pending?.size === 0) approvals.delete(session)
+          resolve(outcome)
+        },
       }
-    } finally {
-      starting.delete(session)
-    }
+      const abort = () => pending.finish("cancelled")
+      if (!approvals.has(session)) approvals.set(session, new Map())
+      approvals.get(session)!.set(requestId, pending)
+      timer = setTimeout(() => pending.finish("unavailable"), 60_000)
+      request.signal?.addEventListener("abort", abort, { once: true })
+    })
+  }, { prepend: true })
+
+  /** 面板停止未连接会话时直接返回，避免无意义提示。 */
+  async function stop(session: Session): Promise<void> {
+    const game = games.get(session)
+    if (game?.controller.currentGame) await game.stop()
   }
 
   /** 生成面板状态；查询本身不会连接游戏或唤醒冷会话。 */
@@ -75,26 +102,30 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
     }
     const game = games.get(session)
     if (!game) {
-      const phase = starting.has(session) ? "starting" : "stopped"
-      return { available: true, agentReady: Boolean(agent), phase,
-        text: phase === "starting" ? "正在启动环境" : "未连接", steps: 0 }
+      return { available: true, agentReady: Boolean(agent), phase: "stopped", canStop: false, text: "未连接", steps: 0 }
     }
-    const snapshot = game.snapshot
-    return { available: true, agentReady: Boolean(agent), phase: snapshot.done ? "ended" : "running",
-      text: game.status, entityUuid: snapshot.entityUuid, steps: snapshot.steps }
+    const current = game.controller.status()
+    const phase = current.phase === "awaiting_start" || current.phase === "starting" ? "starting"
+      : current.phase === "ended" || current.phase === "faulted" ? "ended"
+        : game.controller.currentGame ? "running" : "stopped"
+    const canStop = Boolean(game.controller.currentGame) &&
+      (current.phase === "running" || current.phase === "ended" || current.phase === "faulted")
+    const pending = approvals.get(session)?.values().next().value as PendingApproval | undefined
+    return { available: true, agentReady: Boolean(agent), phase, canStop, text: game.status,
+      entityUuid: current.entityUuid, steps: current.steps,
+      ...(pending ? { approval: { requestId: pending.requestId, operation: pending.operation, reason: pending.reason } } : {}) }
   }
 
-  // 所有 UI 操作复用这里的同一实现，模型侧仍只获得动作工具。
   new GymcraftRemoteService(ctx, {
     status,
     /** 自动列出当前工作区地址的环境，不修改任何配置。 */
     async environments(sessionId, signal) {
-      signal.throwIfAborted()
       const session = sessionOf(sessionId)
-      const { config } = resolveSettings(directoryOf(session), settings.overrides.get())
-      const items = await listEnvironments(config.environment.address)
-      signal.throwIfAborted()
-      return { address: config.environment.address, items }
+      const agent = ctx.agents.get(sessionId as Session["id"])
+      const controller = agent ? adapter(agent).controller : new SessionController({
+        directory: directoryOf(session), overrides: () => settings.overrides.get(),
+      })
+      return controller.listEnvironments(signal)
     },
     /** 读取当前工作区文件与全局回退后的有效值。 */
     workspace(sessionId) {
@@ -105,12 +136,12 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
       return saveWorkspaceSettings(directoryOf(sessionOf(sessionId)), settings.overrides.get(),
         request.revision, request.values)
     },
-    /** 启动前解析目标 Agent，实体仅作为本次请求参数传递。 */
-    async start(sessionId, request, signal) {
+    /** 面板明确按钮复用公共启动路径，成功后只提交一次任务。 */
+    async start(sessionId, request: StartRequest, signal) {
       sessionOf(sessionId)
       const agent = ctx.agents.get(sessionId as Session["id"])
       if (!agent) throw Error("请先在 DSH 中打开目标会话，再启动环境")
-      await start(agent, request, signal)
+      await adapter(agent).start(request, signal)
       return status(sessionId)
     },
     /** 停止后返回最新面板状态。 */
@@ -118,16 +149,22 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
       await stop(sessionOf(sessionId))
       return status(sessionId)
     },
+    /** 面板按钮只完成仍存在的本次请求，重复点击不会再次执行启停。 */
+    approve(sessionId, request: ApprovalRequest) {
+      const pending = approvals.get(sessionOf(sessionId))?.get(request.requestId)
+      if (!pending) throw Error("GymCraft 授权请求不存在、已拒绝或已过期")
+      pending.finish(request.allowed ? "allowed-once" : "rejected")
+      return status(sessionId)
+    },
   })
 
   ctx.on("agent/created",
-    /** 恢复历史会话时仅清理未完成的临时观测，不连接游戏。 */
+    /** 创建管理工具；恢复历史会话时只清理临时观测，不连接游戏。 */
     async ({ agent, source }) => {
+      adapter(agent)
       if (source === "resume" || source === "compact") await recoverObservation(agent.session)
       return undefined
     })
-
-  // 记录观测通知的真实提交位置，钩子本身不修改持久日志。
   ctx.on("session/event",
     /** 将当前事件交给同一 Session 的观测管理器。 */
     (session, event) => games.get(session)?.overlay.observe(event))
@@ -143,23 +180,29 @@ export function apply(ctx: Context, settings: { overrides: Volatile<Overrides> }
     /** 只有成功提交助手消息后才清除状态，失败重试复用同一输入。 */
     ({ agent, frame }) => {
       if (frame.type === "end" && frame.outcome.kind === "committed" && frame.outcome.eventType === "assistant/message") {
-        games.get(agent.session)?.overlay.committed()
+        games.get(agent.session)?.committed()
       }
     })
   ctx.on("agent/status",
     /** 驱动器空闲时回收被取消的临时输入和终局观测。 */
     ({ agent, status }) => {
-      if (status !== "idle") return
-      games.get(agent.session)?.idle()
+      if (status === "idle") games.get(agent.session)?.idle()
     })
   ctx.on("agent/disposed",
     /** 销毁代理时释放连接，不阻塞其他会话。 */
-    ({ agent }) => { void stop(agent.session).catch(report) })
+    ({ agent }) => {
+      cancelApprovals(agent.session)
+      const game = games.get(agent.session)
+      games.delete(agent.session)
+      void game?.dispose().catch(report)
+    })
   ctx.effect(
-    /** 卸载插件时等待已经启动的连接完成关闭。 */
+    /** 卸载插件时等待所有连接完成关闭。 */
     () => async () => {
-      for (const controller of starting.values()) controller.abort()
-      await Promise.all(Array.from(games.keys(), stop))
+      for (const session of approvals.keys()) cancelApprovals(session)
+      await Promise.all(Array.from(games.values(), game => game.dispose()))
+      games.clear()
+      approvals.clear()
     })
 }
 

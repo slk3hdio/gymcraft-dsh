@@ -1,7 +1,0 @@
-{%- if records|length > 0 %}
-You got hurt!
-{%- for record in records %}
-
-[tick:{{ record.gameTick }}] HP-{{ record.healthDamage|number }} (original={{ record.originalDamage|number }}) type:{{ record.damageType }}{% if record.sourceEntityType %} from<{{ record.sourceEntityType }}#{{ record.sourceEntityId }}>{% endif %}{% if record.sourceEntityName %} name={{ record.sourceEntityName }}{% endif %}{% if record.directEntityType %} via<{{ record.directEntityType }}>{% endif %}
-{%- endfor %}
-{%- endif %}

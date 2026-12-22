@@ -8,6 +8,7 @@ import { Context } from "@deepseek-ai/cordis"
 import Loader from "@deepseek-ai/cordis-plugin-loader"
 import TypertGatewayService from "@deepseek-ai/dsh-api-gateway"
 import TypertRegistry from "@deepseek-ai/dsh-typert-registry"
+import ApprovalService from "@deepseek-ai/dsh-user-approval"
 import SettingsForms from "@deepseek-ai/dsh-settings"
 import { defineTool } from "@deepseek-ai/dsh-tools"
 import { createUserMessage, LlmAdapter } from "@deepseek-ai/dsh-llm"
@@ -18,10 +19,11 @@ import * as plugin from "../dist/index.js"
 /** 本地模拟游戏服务，记录全部操作并返回递增的唯一状态。 */
 async function serverFixture(t, until) {
   const server = new Server()
-  const log = { resets: [], steps: [], closes: 0 }
+  const log = { connects: [], lists: 0, resets: [], steps: [], closes: 0 }
   server.addService(GymEnvServiceService, {
     /** 返回一个空闲环境和一个占用环境，供侧边栏自动发现。 */
     listEnvironments(_call, done) {
+      log.lists++
       done(null, { environments: [
         { entityUuid: "test", envType: "gymcraft:test", connected: false },
         { entityUuid: "occupied", envType: "gymcraft:test", connected: true },
@@ -29,6 +31,7 @@ async function serverFixture(t, until) {
     },
     /** 握手只开放跳跃。 */
     connect({ request }, done) {
+      log.connects.push(request)
       done(null, ConnectResponse.create({
         protocolVersion: 2, sessionId: "game", entityUuid: request.entityUuid,
         actionSpace: { components: [{ componentId: "gymcraft:jump" }] },
@@ -78,8 +81,11 @@ class ScriptedModel extends LlmAdapter {
     const commands = Array.isArray(entry) ? entry : [entry]
     for (const [index, cmd] of commands.entries()) {
       const block = cmd
-        ? { type: "tool-call", name: cmd === "other" ? "other" : "gymcraft_execute_action",
-          id: "call_" + this.requests.length + "_" + index, arguments: JSON.stringify(cmd === "other" ? {} : { actions: cmd }) }
+        ? { type: "tool-call", id: "call_" + this.requests.length + "_" + index,
+          ...(typeof cmd === "object" ? cmd : {
+            name: cmd === "other" ? "other" : "gymcraft_execute_action",
+            arguments: JSON.stringify(cmd === "other" ? {} : { actions: cmd }),
+          }) }
         : { type: "text", text: "finished" }
       yield { type: "block-start", index, blockType: block.type }
       yield { type: "block-end", index, block }
@@ -453,3 +459,134 @@ async function configuredGame(t) {
   assert.deepEqual(ctx.settings.describe()[0].value.overrides, { components: {} })
 }
 test("项目 TOML 优先于插件配置，缺失字段回退到插件配置", configuredGame)
+
+/** 验证会话目录切换后，环境发现、启动和停止都会重新读取新目录的配置。 */
+test("会话工作目录变化后读取新目录的 .gymcraft 配置", { timeout: 30000 }, async t => {
+  const first = await serverFixture(t, 100)
+  const second = await serverFixture(t, 100)
+  for (const fixture of [first, second]) {
+    const configDir = join(fixture.cwd, ".gymcraft")
+    mkdirSync(configDir, { recursive: true })
+    copyFileSync(join(fixture.cwd, "environment.toml"), join(configDir, "environment.toml"))
+    copyFileSync(join(fixture.cwd, "llm.toml"), join(configDir, "llm.toml"))
+  }
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  let directory = first.cwd
+  ctx.provide("workingDirectory", {
+    defaultDirectory: first.cwd,
+    /** 返回当前会话目录，模拟 DSH 工作区切换。 */
+    get: () => directory,
+    /** 测试不校验真实文件系统。 */
+    ensure: async () => directory,
+    /** 测试不涉及远端执行宿主。 */
+    host: () => undefined,
+  })
+  const model = new ScriptedModel()
+  model.script = ["/jump"]
+  ctx.llm.registerAdapter(["test"], model)
+  await ctx.plugin(plugin)
+  const driver = await mountAgentLoopTestHarness(ctx)
+  const agent = await driver.create("switch-dir", { provider: "test", model: "dummy" }, { cwd: first.cwd })
+  const service = ctx.get("gymcraft")
+  directory = second.cwd
+  const listed = await service.environments(agent.session.id, new AbortController().signal)
+  assert.equal(listed.address, second.address)
+  const started = await service.start(agent.session.id,
+    { entityUuid: "test", task: "SECOND_DIR", address: second.address }, new AbortController().signal)
+  assert.equal(started.phase, "running")
+  assert.equal(started.canStop, true)
+  await agent.whenIdle()
+  assert.equal(second.log.resets.length, 1)
+  assert.equal(first.log.resets.length, 0)
+  assert.equal(second.log.steps.length, 1)
+  assert.equal(first.log.steps.length, 0)
+  const stopped = await service.stop(agent.session.id)
+  assert.equal(stopped.canStop, false)
+  assert.equal(second.log.closes, 1)
+  directory = first.cwd
+  assert.equal((await service.environments(agent.session.id, new AbortController().signal)).address, first.address)
+})
+
+
+/** 验证四个管理工具在真实模型循环中分别申请启停授权，拒绝路径不产生副作用。 */
+test("模型管理工具分别授权启停并保留会话隔离", { timeout: 30000 }, async t => {
+  const { cwd, log } = await serverFixture(t, 100)
+  const configDir = join(cwd, ".gymcraft")
+  mkdirSync(configDir)
+  copyFileSync(join(cwd, "environment.toml"), join(configDir, "environment.toml"))
+  copyFileSync(join(cwd, "llm.toml"), join(configDir, "llm.toml"))
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  if (!ctx.get("approval")) await ctx.plugin(ApprovalService)
+  const outcomes = ["rejected", "allowed-once", "rejected", "allowed-once"]
+  let automatic = 0
+  ctx.on("approval/request", async () => {
+    automatic++
+    return "allowed-once"
+  })
+  const model = new ScriptedModel()
+  ctx.llm.registerAdapter(["test"], model)
+  await ctx.plugin(plugin)
+  const driver = await mountAgentLoopTestHarness(ctx)
+  const agent = await driver.create("management", { provider: "test", model: "dummy" }, { cwd })
+  const other = await driver.create("management-other", { provider: "test", model: "dummy" }, { cwd })
+  const approvals = []
+  let deciding = false
+  const approvalDriver = setInterval(async () => {
+    if (deciding) return
+    const current = ctx.get("gymcraft").status(agent.session.id)
+    if (!current.approval) return
+    deciding = true
+    try {
+      const { requestId, operation, reason } = current.approval
+      assert.ok(reason.includes("GymCraft"))
+      assert.equal(current.canStop, false, "等待授权期间不能在面板上再次停止")
+      approvals.push({ toolName: "gymcraft_" + operation, requestId })
+      const outcome = outcomes.shift() ?? "unavailable"
+      await ctx.get("gymcraft").approve(agent.session.id, { requestId, allowed: outcome === "allowed-once" })
+    } finally { deciding = false }
+  }, 2)
+  t.after(() => clearInterval(approvalDriver))
+  const call = (name, args = {}) => ({ name, arguments: JSON.stringify(args) })
+  model.script = [
+    call("gymcraft_list_environments"), call("gymcraft_status"),
+    call("gymcraft_start", { entity_uuid: "test", task: "MODEL_TASK" }),
+    call("gymcraft_start", { entity_uuid: "test", task: "MODEL_TASK" }),
+    call("gymcraft_stop"), call("gymcraft_stop"),
+  ]
+  agent.followup(createUserMessage({ source: { kind: "user" }, content: [{ type: "text", text: "manage" }] }))
+  await agent.whenIdle()
+  clearInterval(approvalDriver)
+  assert.equal(log.lists, 1)
+  assert.equal(log.connects.length, 1)
+  assert.equal(log.resets.length, 1)
+  assert.equal(log.steps.length, 0)
+  assert.equal(log.closes, 1)
+  assert.equal(approvals.length, 4)
+  assert.deepEqual(approvals.map(item => item.toolName),
+    ["gymcraft_start", "gymcraft_start", "gymcraft_stop", "gymcraft_stop"])
+  assert.equal(automatic, 0, "自动应答器不能代替面板授权")
+  assert.equal(ctx.tools.get("gymcraft_execute_action", other), undefined)
+  for (const name of ["gymcraft_list_environments", "gymcraft_status", "gymcraft_start", "gymcraft_stop"]) {
+    assert.ok(ctx.tools.get(name, agent), name)
+    assert.ok(ctx.tools.get(name, other), name)
+  }
+  for (const [index, request] of model.requests.entries()) {
+    const tools = JSON.stringify(request.tools)
+    for (const name of ["gymcraft_list_environments", "gymcraft_status", "gymcraft_start", "gymcraft_stop"]) {
+      assert.match(tools, new RegExp(name))
+    }
+    assert.equal(tools.includes("gymcraft_execute_action"), index === 4 || index === 5)
+    if (index < 4 || index === 6) assert.doesNotMatch(JSON.stringify(request.messages), /STATE_0!/)
+  }
+  assert.match(JSON.stringify(model.requests[4].messages), /STATE_0!/)
+  assert.match(JSON.stringify(model.requests[5].messages), /STATE_0!/)
+  assert.doesNotMatch(JSON.stringify(agent.session.deriveMessages()), /STATE_0!/)
+  const events = await agent.session.readEvents()
+  const tasks = events.filter(event => event.type === "user/message" && event.data.source.kind === "user")
+  assert.deepEqual(tasks.map(event => event.data.content[0].text), ["manage"])
+  await ctx.get("gymcraft").stop(agent.session.id)
+})
