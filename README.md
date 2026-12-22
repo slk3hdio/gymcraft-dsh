@@ -140,3 +140,10 @@ npm pack
 - `src/index.ts` 接入 DSH Remote 服务和生命周期，`src/service.ts` 定义面板操作，`src/workspace.ts` 负责带版本检查的 TOML 读写。
 - `src/game.ts` 包装公共 `SessionController` 并注册管理工具，`src/observation.ts` 管理 DSH notice、折叠投影与异常恢复。
 - `tests/python-*.json` 保存 Python 端基准。测试比较动作 protobuf 字节和三种渲染文本，并用 DSH Agent Loop 测试套件、脚本模型和本地模拟 gRPC 服务验证会话行为。运行测试无需模型密钥或 Minecraft 服务器。
+
+## 发布
+
+- 推送到 `main` 或提交 PR 时，[CI 工作流](.github/workflows/ci.yml) 会把相邻的 `slk3hdio/gymcraft` 与 `slk3hdio/gymcraft-llm` 检出到 `deps/` 并链接成锁文件期望的同级目录，在 Node.js 24 下构建两个本地依赖后执行 `npm ci` 与 `npm test`。
+- 发布时先更新 `package.json` 的 `version` 并提交，再推送同名标签：`git tag v0.1.13 && git push origin v0.1.13`。[Release 工作流](.github/workflows/release.yml) 校验 tag 与 `package.json` 版本一致后重新测试、打包，发布到 npm，并创建附带 `.tgz` 与 `SHA256SUMS.txt` 的 GitHub Release。
+- npm 发布默认使用 OIDC Trusted Publishing，仓库无需长期 token（npmjs.com 已登记仓库 `slk3hdio/gymcraft-dsh`、workflow `release.yml`）；若仓库设置了 `NPM_TOKEN` secret 则优先使用它，仅用于首次引导发布。
+

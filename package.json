@@ -1,6 +1,6 @@
 {
   "name": "gymcraft-dsh",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "type": "module",
   "description": "GymCraft 的 DeepSeek Harness 插件",
   "repository": {
